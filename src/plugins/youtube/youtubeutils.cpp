@@ -34,6 +34,7 @@
 #include <QUrl>
 #include <QUrlQuery>
 
+#include <algorithm>
 #include <mutex>
 
 #ifdef Q_OS_WIN
@@ -206,6 +207,53 @@ QString ytdlpExecutable()
     }
 
     return u"yt-dlp"_s;
+}
+
+QString denoExecutable()
+{
+    // Signed-in requests use YouTube clients whose stream URLs need a JS challenge solved. yt-dlp only finds Deno on
+    // PATH, and fooyin may have been started before Deno was installed, so look in the usual install locations too.
+    static QString cached;
+    static std::mutex mutex;
+    const std::scoped_lock lock{mutex};
+    if(!cached.isEmpty() && QFileInfo{cached}.isFile()) {
+        return cached;
+    }
+
+    QStringList candidates;
+    if(const QString onPath = QStandardPaths::findExecutable(u"deno"_s); !onPath.isEmpty()) {
+        candidates.push_back(onPath);
+    }
+    candidates.push_back(QDir::homePath() + "/.deno/bin/deno.exe"_L1);
+    candidates.push_back(QDir::homePath() + "/.deno/bin/deno"_L1);
+
+    const QString wingetDir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/Microsoft/WinGet"_L1;
+    candidates.push_back(wingetDir + "/Links/deno.exe"_L1);
+    const QDir packages{wingetDir + "/Packages"_L1};
+    for(const QString& dir : packages.entryList({u"DenoLand.Deno_*"_s}, QDir::Dirs | QDir::NoDotAndDotDot)) {
+        candidates.push_back(packages.filePath(dir) + "/deno.exe"_L1);
+    }
+
+    for(const QString& candidate : std::as_const(candidates)) {
+        if(QFileInfo{candidate}.isFile()) {
+            cached = QDir::fromNativeSeparators(candidate);
+            return cached;
+        }
+    }
+    return {};
+}
+
+QStringList jsRuntimeArgs(const QStringList& extraArgs)
+{
+    if(std::ranges::any_of(extraArgs, [](const QString& arg) {
+           return arg.startsWith("--js-runtimes"_L1) || arg == "--no-js-runtimes"_L1;
+       })) {
+        return {};
+    }
+    if(const QString deno = denoExecutable(); !deno.isEmpty()) {
+        return {u"--js-runtimes"_s, u"deno:"_s + deno};
+    }
+    return {};
 }
 
 QList<std::pair<QString, QString>> loginBrowsers()
@@ -584,9 +632,12 @@ QStringList baseArgs()
     const Config cfg = config();
     QStringList args{u"--no-warnings"_s, u"--no-progress"_s, u"--no-update"_s, u"--encoding"_s, u"utf-8"_s};
     args.append(loginArgs(cfg));
+    QStringList extraArgs;
     if(const QString extra = cfg.extraArgs.trimmed(); !extra.isEmpty()) {
-        args.append(QProcess::splitCommand(extra));
+        extraArgs = QProcess::splitCommand(extra);
     }
+    args.append(jsRuntimeArgs(extraArgs));
+    args.append(extraArgs);
     return args;
 }
 

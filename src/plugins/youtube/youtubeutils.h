@@ -77,6 +77,10 @@ void setConfig(const Config& config);
 
 //! The yt-dlp executable to run: the configured path, else one found on PATH / in common places
 [[nodiscard]] QString ytdlpExecutable();
+//! Deno, which yt-dlp needs to solve YouTube's JS challenges (required for signed-in playback); empty if not found
+[[nodiscard]] QString denoExecutable();
+//! "--js-runtimes deno:<path>" when Deno is found and the extra args don't already choose a JS runtime
+[[nodiscard]] QStringList jsRuntimeArgs(const QStringList& extraArgs);
 
 enum class LinkType : uint8_t
 {
