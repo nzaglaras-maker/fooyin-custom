@@ -274,6 +274,14 @@ bool updateMetadataRevision(NetworkStreamDeviceState& state, NetworkStreamMetada
     return true;
 }
 
+// Hosts that throttle requests without a Range header to roughly real-time (YouTube's media servers),
+// so the initial request asks for "bytes=0-" instead
+bool prefersInitialRangeRequest(const QUrl& url)
+{
+    const QString host = url.host().toLower();
+    return host == "googlevideo.com"_L1 || host.endsWith(".googlevideo.com"_L1);
+}
+
 void updateReplyCapabilities(NetworkStreamDeviceState& state, QNetworkReply* reply)
 {
     if(state.headersReady) {
@@ -308,6 +316,20 @@ void updateReplyCapabilities(NetworkStreamDeviceState& state, QNetworkReply* rep
             state.finished = true;
             QMetaObject::invokeMethod(reply, [reply]() { reply->abort(); }, Qt::QueuedConnection);
         }
+    }
+    else if(status == 206) {
+        // Reply to an initial "bytes=0-" request: the whole resource, and ranges are supported
+        static const QRegularExpression fullRangePattern{u"^bytes 0-([0-9]+)/([0-9]+)$"_s};
+        const auto match = fullRangePattern.match(QString::fromLatin1(reply->rawHeader("Content-Range")));
+
+        bool endOk{false};
+        bool totalOk{false};
+        const qint64 end   = match.captured(1).toLongLong(&endOk);
+        const qint64 total = match.captured(2).toLongLong(&totalOk);
+        const bool valid   = plainAudio && match.hasMatch() && endOk && totalOk && total > 0 && end == total - 1;
+
+        state.contentLength = valid ? total : -1;
+        state.acceptsRanges = valid;
     }
     else {
         state.contentLength = status == 200 && plainAudio && lengthOk && length >= 0 ? length : -1;
@@ -515,6 +537,9 @@ void startNetworkStreamRequestOnNetworkThread(const std::shared_ptr<QNetworkAcce
     req.setRawHeader("Accept-Encoding", "identity");
     if(offset >= 0) {
         req.setRawHeader("Range", "bytes=" + QByteArray::number(offset) + '-');
+    }
+    else if(prefersInitialRangeRequest(url)) {
+        req.setRawHeader("Range", "bytes=0-");
     }
 
     auto* reply = network->get(req);
