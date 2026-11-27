@@ -460,6 +460,11 @@ QSize itemViewTextSizeHint(const QStyleOptionViewItem& option, const QSize& text
     const QStyle* style = option.widget ? option.widget->style() : QApplication::style();
     QSize size          = style->sizeFromContents(QStyle::CT_ItemViewItem, &textOption, textSize, option.widget);
 
+    // A user stylesheet (fooyin.qss) defines item heights itself
+    if(qApp && !qApp->styleSheet().isEmpty()) {
+        return size;
+    }
+
     const int verticalPadding
         = std::max(2, style->pixelMetric(QStyle::PM_FocusFrameHMargin, &textOption, option.widget));
     size.setHeight(std::max(size.height(), textSize.height() + (2 * verticalPadding)));
@@ -585,6 +590,11 @@ void refreshItemViewPalette(QAbstractItemView* view)
 void refreshItemViewPalette(QAbstractItemView* view, const QPalette& palette)
 {
     if(!view) {
+        return;
+    }
+
+    // A user stylesheet (fooyin.qss) sets item view colours itself; overriding the palette here would undo it
+    if(qApp && !qApp->styleSheet().isEmpty()) {
         return;
     }
 

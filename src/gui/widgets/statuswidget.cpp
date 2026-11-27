@@ -587,6 +587,8 @@ StatusWidget::StatusWidget(Application* core, PlaylistController* playlistContro
     , p{std::make_unique<StatusWidgetPrivate>(this, core, playlistController, selectionController)}
 {
     setObjectName(StatusWidget::name());
+    // Let a user stylesheet paint the status bar background
+    setAttribute(Qt::WA_StyledBackground);
 }
 
 StatusWidget::~StatusWidget() = default;

@@ -1526,7 +1526,8 @@ void TreeView::drawRow(QPainter* painter, const QStyleOptionViewItem& option, co
             opt.features.setFlag(QStyleOptionViewItem::Alternate, false);
         }
         else {
-            opt.features.setFlag(QStyleOptionViewItem::Alternate, index.row() & 1);
+            // Shade the first, third, ... rows, like foobar2000's Default UI
+            opt.features.setFlag(QStyleOptionViewItem::Alternate, (index.row() & 1) == 0);
         }
     }
 
@@ -2803,7 +2804,7 @@ void IconView::drawItem(QPainter* painter, const QStyleOptionViewItem& option, c
 
     if(m_view->alternatingRowColors() && haveSideCaptions()) {
         const int visualRow = m_p->viewIndex(index) / m_segmentSize;
-        opt.features.setFlag(QStyleOptionViewItem::Alternate, visualRow & 1);
+        opt.features.setFlag(QStyleOptionViewItem::Alternate, (visualRow & 1) == 0);
     }
 
     if(m_view->selectionModel()->isSelected(index)) {
@@ -3252,7 +3253,7 @@ void FlowView::drawItem(QPainter* painter, QStyleOptionViewItem option, const QM
     option.state.setFlag(QStyle::State_HasFocus, false);
     option.state.setFlag(QStyle::State_Enabled, m_view->isEnabled() && (index.flags() & Qt::ItemIsEnabled));
 
-    const bool alternateRow = index.parent().isValid() ? index.row() % 2 == 0 : index.row() % 2 != 0;
+    const bool alternateRow = index.row() % 2 == 0;
     option.features.setFlag(QStyleOptionViewItem::Alternate, m_view->alternatingRowColors()
                                                                  && !option.state.testFlag(QStyle::State_Selected)
                                                                  && !model()->hasChildren(index) && alternateRow);

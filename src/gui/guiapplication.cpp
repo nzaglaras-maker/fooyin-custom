@@ -105,6 +105,7 @@
 #include <utils/actions/widgetcontext.h>
 #include <utils/audioutils.h>
 #include <utils/fileutils.h>
+#include <utils/fypaths.h>
 #include <utils/settings/advancedsettingsregistry.h>
 #include <utils/settings/settingsdialogcontroller.h>
 #include <utils/settings/settingsmanager.h>
@@ -744,6 +745,7 @@ void GuiApplication::initialise()
     setupUtilitiesMenu();
     setStyle();
     updateColourScheme();
+    applyUserStyleSheet();
     setIconTheme();
     registerLayouts();
 
@@ -1820,8 +1822,19 @@ void GuiApplication::updateColourScheme() const
     const auto* style = QApplication::style();
     const bool useDarkMode
         = style && Gui::styleSupportsDarkMode(style->name()) && m_settings->value<Settings::Gui::DarkMode>();
-    QGuiApplication::styleHints()->setColorScheme(useDarkMode ? Qt::ColorScheme::Dark : Qt::ColorScheme::Unknown);
+    // With Dark mode off, stay light even when Windows itself is dark (like classic Win32 apps such as
+    // foobar2000), so a light custom theme also gets a light title bar and light base palette
+    QGuiApplication::styleHints()->setColorScheme(useDarkMode ? Qt::ColorScheme::Dark : Qt::ColorScheme::Light);
 #endif
+}
+
+void GuiApplication::applyUserStyleSheet() const
+{
+    // Optional per-user Qt stylesheet for fine-grained styling the palette can't express
+    QFile file{Utils::configPath() + u"/fooyin.qss"_s};
+    if(file.open(QIODevice::ReadOnly)) {
+        qApp->setStyleSheet(QString::fromUtf8(file.readAll()));
+    }
 }
 
 void GuiApplication::scheduleThemeUpdate(bool refreshSystemBaseline)

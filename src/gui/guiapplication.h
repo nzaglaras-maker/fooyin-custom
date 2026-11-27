@@ -175,6 +175,7 @@ private:
     void mute() const;
     void setStyle() const;
     void updateColourScheme() const;
+    void applyUserStyleSheet() const;
     void scheduleThemeUpdate(bool refreshSystemBaseline = false);
     void applyTheme();
     void handleSystemThemeChanged();

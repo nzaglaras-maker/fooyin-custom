@@ -29,6 +29,8 @@ EditableTabWidget::EditableTabWidget(QWidget* parent)
     , m_tabBar{new EditableTabBar(this)}
 {
     setTabBar(m_tabBar);
+    // Let a user stylesheet paint the tab strip background
+    setAttribute(Qt::WA_StyledBackground);
 
     QObject::connect(m_tabBar, &EditableTabBar::tabBarClicked, this, &EditableTabWidget::tabBarClicked);
     QObject::connect(m_tabBar, &EditableTabBar::middleClicked, this, &EditableTabWidget::middleClicked);
