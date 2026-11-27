@@ -105,6 +105,7 @@
 #include "settings/widgets/statuswidgetpage.h"
 #include "splitters/splitterwidget.h"
 #include "splitters/tabstackwidget.h"
+#include "widgets/consolewidget.h"
 #include "widgets/coverwidget.h"
 #include "widgets/dummy.h"
 #include "widgets/spacer.h"
@@ -189,6 +190,9 @@ void Widgets::registerWidgets()
     auto* provider = m_gui->widgetProvider();
 
     provider->registerWidget(u"Dummy"_s, [this]() { return new Dummy(m_settings, m_window); }, tr("Dummy"));
+
+    provider->registerWidget(u"Console"_s, [this]() { return new ConsoleWidget(m_settings, m_window); },
+                             tr("Console"));
     provider->setIsHidden(u"Dummy"_s, true);
 
     provider->registerWidget(

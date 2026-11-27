@@ -397,6 +397,10 @@ set(SOURCES
     playlist/playlistcontroller.h
     playlist/playlistdelegate.cpp
     playlist/playlistdelegate.h
+    playlist/playlistimportdialog.cpp
+    playlist/playlistimportdialog.h
+    playlist/playlistimportqueue.cpp
+    playlist/playlistimportqueue.h
     playlist/playlistinteractor.cpp
     playlist/playlistitem.cpp
     playlist/playlistitem.h
@@ -672,6 +676,8 @@ set(SOURCES
     widgets/coverwidgetconfigwidget.h
     widgets/customisableinput.cpp
     widgets/doubleslidereditor.cpp
+    widgets/consolewidget.cpp
+    widgets/consolewidget.h
     widgets/dummy.cpp
     widgets/dummy.h
     widgets/editabletabbar.cpp

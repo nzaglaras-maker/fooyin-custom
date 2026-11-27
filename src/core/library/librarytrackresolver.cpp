@@ -39,6 +39,8 @@
 #include <QLoggingCategory>
 #include <QUrl>
 
+#include <algorithm>
+
 #include <optional>
 
 Q_DECLARE_LOGGING_CATEGORY(LIB_SCANNER)
@@ -210,11 +212,17 @@ TrackList LibraryTrackResolver::readPlaylistTracks(const QString& path)
     return readPlaylistTracks(QUrl::fromLocalFile(path));
 }
 
-TrackList LibraryTrackResolver::readPlaylistTracks(const QUrl& url)
+TrackList LibraryTrackResolver::readPlaylistTracks(const QUrl& requestUrl)
 {
-    if(!url.isValid()) {
+    if(!requestUrl.isValid()) {
         return {};
     }
+
+    // A resumable import passes an entry window in the url fragment
+    QUrl url{requestUrl};
+    size_t firstEntry{0};
+    size_t maxEntries{0};
+    PlaylistParser::takeEntryWindow(url, firstEntry, maxEntries);
 
     const QString extension = playlistExtension(url);
     auto* parser            = m_playlistLoader->parserForExtension(extension);
@@ -253,6 +261,8 @@ TrackList LibraryTrackResolver::readPlaylistTracks(const QUrl& url)
         }
         return static_cast<bool>(m_audioLoader->loadDecoderForTrack(playlistTrack).decoder);
     };
+    readEntry.firstEntry = firstEntry;
+    readEntry.maxEntries = maxEntries;
 
     if(isRemotePlaylistUrl(url)) {
         return {};
@@ -429,11 +439,16 @@ size_t LibraryTrackResolver::countPlaylistTracks(const QString& path) const
     return countPlaylistTracks(QUrl::fromLocalFile(path));
 }
 
-size_t LibraryTrackResolver::countPlaylistTracks(const QUrl& url) const
+size_t LibraryTrackResolver::countPlaylistTracks(const QUrl& requestUrl) const
 {
-    if(!url.isValid()) {
+    if(!requestUrl.isValid()) {
         return 0;
     }
+
+    QUrl url{requestUrl};
+    size_t firstEntry{0};
+    size_t maxEntries{0};
+    const bool windowed = PlaylistParser::takeEntryWindow(url, firstEntry, maxEntries);
 
     const QString extension = playlistExtension(url);
     auto* parser            = m_playlistLoader->parserForExtension(extension);
@@ -458,7 +473,14 @@ size_t LibraryTrackResolver::countPlaylistTracks(const QUrl& url) const
     QDir dir{path};
     dir.cdUp();
 
-    return parser->countEntries(&playlistFile, path, dir);
+    const size_t total = parser->countEntries(&playlistFile, path, dir);
+    if(!windowed) {
+        return total;
+    }
+
+    // Progress for a windowed read covers just that window
+    const size_t remaining = total > firstEntry ? total - firstEntry : 0;
+    return maxEntries > 0 ? std::min(remaining, maxEntries) : remaining;
 }
 
 TrackList LibraryTrackResolver::readEmbeddedPlaylistTracks(const Track& track)

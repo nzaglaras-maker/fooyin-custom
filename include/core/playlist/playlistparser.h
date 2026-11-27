@@ -38,6 +38,10 @@ public:
         std::function<Track(const Track& filepath)> readTrack;
         std::function<bool(const Track& track)> canLoadTrack;
         bool cancel{false};
+        //! Optional entry window, counted the same way as countEntries(): entries before
+        //! firstEntry are skipped without being read, and reading stops after maxEntries (0 = no limit).
+        size_t firstEntry{0};
+        size_t maxEntries{0};
     };
 
     enum class PathType : uint8_t
@@ -62,5 +66,11 @@ public:
 
     static QByteArray toUtf8(QIODevice* file);
     static QString determineTrackPath(const QUrl& url, const QDir& dir, PathType type);
+
+    //! Returns a copy of a local playlist url that asks the library to read only entries
+    //! [firstEntry, firstEntry + maxEntries). Used by the resumable playlist import.
+    static QUrl withEntryWindow(const QUrl& url, size_t firstEntry, size_t maxEntries);
+    //! Reads (and strips from @p url) an entry window added by withEntryWindow().
+    static bool takeEntryWindow(QUrl& url, size_t& firstEntry, size_t& maxEntries);
 };
 } // namespace Fooyin

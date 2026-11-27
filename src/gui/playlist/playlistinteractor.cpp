@@ -20,6 +20,7 @@
 #include <gui/playlist/playlistinteractor.h>
 
 #include "playlistcontroller.h"
+#include "playlistimportqueue.h"
 #include "playlistuicontroller.h"
 
 #include <core/coresettings.h>
@@ -193,6 +194,7 @@ public:
     PlaylistController* m_controller;
     MusicLibrary* m_library;
     SettingsManager* m_settings;
+    PlaylistImportQueue* m_importQueue;
 };
 
 PlaylistInteractorPrivate::PlaylistInteractorPrivate(PlaylistInteractor* self, PlaylistHandler* handler,
@@ -203,6 +205,12 @@ PlaylistInteractorPrivate::PlaylistInteractorPrivate(PlaylistInteractor* self, P
     , m_controller{controller}
     , m_library{library}
     , m_settings{settings}
+    , m_importQueue{new PlaylistImportQueue(
+          handler, library,
+          [this](const QString& name, const TrackList& tracks) {
+              return appendOrCreateNamedPlaylist(name, tracks, true);
+          },
+          self)}
 { }
 
 ScanRequest PlaylistInteractorPrivate::startFileScan(const QList<QUrl>& urls) const
@@ -481,13 +489,28 @@ void PlaylistInteractor::loadPlaylist(const QList<QPair<QString, QUrl>>& playlis
         return;
     }
 
-    for(const QPair<QString, QUrl>& item : playlistData) {
+    // Local M3U/M3U8 files go through the resumable import queue (pausable, survives restarts)
+    QList<QPair<QString, QUrl>> queued;
+    QList<QPair<QString, QUrl>> direct;
+    for(const auto& item : playlistData) {
+        (!play && PlaylistImportQueue::canImport(item.second) ? queued : direct).append(item);
+    }
+    if(!queued.empty()) {
+        p->m_importQueue->enqueue(queued);
+    }
+
+    for(const QPair<QString, QUrl>& item : direct) {
         auto [name, url]      = item;
         auto handleScanResult = [this, name, play](const TrackList& scannedTracks) {
             p->activatePlaylist(p->appendOrCreateNamedPlaylist(name, scannedTracks, true), play);
         };
         p->loadPlaylistTracks({url}, handleScanResult);
     }
+}
+
+void PlaylistInteractor::showPlaylistImport()
+{
+    p->m_importQueue->showDialog();
 }
 
 void PlaylistInteractor::tracksToPlaylist(const TrackList& tracks, const UId& id)

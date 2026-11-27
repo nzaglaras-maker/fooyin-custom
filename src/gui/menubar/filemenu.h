@@ -39,6 +39,7 @@ Q_SIGNALS:
     void requestNewPlaylist();
     void requestNewAutoPlaylist();
     void requestLoadPlaylist();
+    void requestPlaylistImport();
     void requestSavePlaylist();
     void requestSaveAllPlaylists();
 

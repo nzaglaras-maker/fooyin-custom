@@ -87,6 +87,11 @@ FileMenu::FileMenu(ActionManager* actionManager, QObject* parent)
     fileMenu->addAction(loadPlaylistCommand, Actions::Groups::Two);
     QObject::connect(loadPlaylist, &QAction::triggered, this, &FileMenu::requestLoadPlaylist);
 
+    auto* playlistImport = new QAction(tr("Playlist &import…"), this);
+    playlistImport->setStatusTip(tr("Show playlist import progress, pause or resume it"));
+    fileMenu->addAction(playlistImport, Actions::Groups::Two);
+    QObject::connect(playlistImport, &QAction::triggered, this, &FileMenu::requestPlaylistImport);
+
     auto* savePlaylist = new QAction(tr("&Save playlist…"), this);
     savePlaylist->setStatusTip(tr("Save the current playlist to the specified file"));
     auto* savePlaylistCommand = m_actionManager->registerAction(savePlaylist, Constants::Actions::SavePlaylist);

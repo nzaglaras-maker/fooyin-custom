@@ -4,7 +4,11 @@
   "dependencies": [
     {
       "name": "ffmpeg",
-      "features": [ "mp3lame", "opus", "vorbis" ]
+      "features": [
+        "mp3lame",
+        "opus",
+        "vorbis"
+      ]
     },
     "icu",
     "taglib",
@@ -22,12 +26,15 @@
     "libgme",
     "soundtouch",
     "soxr",
-    "projectm"
+    "projectm",
+    "rubberband"
   ],
   "features": {
     "fooyin-tests": {
       "description": "Build tests",
-      "dependencies": [ "gtest" ]
+      "dependencies": [
+        "gtest"
+      ]
     }
   }
 }

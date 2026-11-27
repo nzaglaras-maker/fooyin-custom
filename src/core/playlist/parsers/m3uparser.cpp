@@ -32,6 +32,8 @@
 #include <QLoggingCategory>
 #include <QTextStream>
 
+#include <limits>
+
 Q_LOGGING_CATEGORY(M3U, "fy.m3u")
 
 using namespace Qt::StringLiterals;
@@ -205,6 +207,9 @@ TrackList M3uParser::readPlaylist(QIODevice* device, const QString& filepath, co
     }
 
     TrackList tracks;
+    size_t entryIndex{0};
+    const size_t entryEnd
+        = readEntry.maxEntries > 0 ? readEntry.firstEntry + readEntry.maxEntries : std::numeric_limits<size_t>::max();
 
     while(!buffer.atEnd() && !readEntry.cancel) {
         const QString line = QString::fromUtf8(buffer.readLine()).trimmed();
@@ -222,6 +227,16 @@ TrackList M3uParser::readPlaylist(QIODevice* device, const QString& filepath, co
             }
         }
         else if(!line.isEmpty()) {
+            // Entry window: same entry counting as countEntries()
+            const size_t currentEntry = entryIndex++;
+            if(currentEntry < readEntry.firstEntry) {
+                metadata = {};
+                continue;
+            }
+            if(currentEntry >= entryEnd) {
+                break;
+            }
+
             QString path{Utils::resolveEntryPath(filepath, line, dir)};
 
             const int subsong = Utils::takeSubsongSuffix(path);

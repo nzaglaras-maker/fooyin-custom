@@ -28,6 +28,7 @@ set(FOOYIN_KNOWN_PLUGINS
     radiobrowser
     runservices
     rgscanner
+    rubberband
     scrobbler
     sdl
     sleepinhibitor
@@ -64,6 +65,7 @@ set(FOOYIN_DEFAULT_PLUGINS
     radiobrowser
     runservices
     rgscanner
+    rubberband
     scrobbler
     sdl
     sleepinhibitor
@@ -154,6 +156,7 @@ fooyin_add_selected_plugin(rawaudio)
 fooyin_add_selected_plugin(radiobrowser)
 fooyin_add_selected_plugin(runservices)
 fooyin_add_selected_plugin(rgscanner)
+fooyin_add_selected_plugin(rubberband)
 fooyin_add_selected_plugin(scrobbler)
 fooyin_add_selected_plugin(sdl)
 fooyin_add_selected_plugin(sleepinhibitor)

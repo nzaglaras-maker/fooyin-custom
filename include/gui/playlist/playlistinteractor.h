@@ -83,6 +83,9 @@ public:
     void tracksToNewPlaylistReplace(const QString& playlistName, const TrackList& tracks, bool play = false);
     void tracksToActivePlaylist(const TrackList& tracks);
 
+    //! Shows the resumable playlist import window (pause/resume/stop).
+    void showPlaylistImport();
+
     void filesToTracks(const QList<QUrl>& urls, std::function<void(const TrackList&)> func);
     void playlistFilesToTracks(const QList<QUrl>& urls, std::function<void(const TrackList&)> func);
 

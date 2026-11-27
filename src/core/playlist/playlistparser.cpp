@@ -76,4 +76,37 @@ QByteArray PlaylistParser::toUtf8(QIODevice* file)
 {
     return Utils::decodeTextWithDetection(file->readAll(), detectEncodingOptions()).toUtf8();
 }
+
+namespace {
+constexpr auto EntryWindowPrefix = "fy-entries="_L1;
+}
+
+QUrl PlaylistParser::withEntryWindow(const QUrl& url, size_t firstEntry, size_t maxEntries)
+{
+    QUrl windowed{url};
+    windowed.setFragment(EntryWindowPrefix + QString::number(firstEntry) + u',' + QString::number(maxEntries));
+    return windowed;
+}
+
+bool PlaylistParser::takeEntryWindow(QUrl& url, size_t& firstEntry, size_t& maxEntries)
+{
+    const QString fragment = url.fragment();
+    if(!fragment.startsWith(EntryWindowPrefix)) {
+        return false;
+    }
+
+    const QStringList parts = fragment.sliced(EntryWindowPrefix.size()).split(u',');
+    bool firstOk{false};
+    bool maxOk{false};
+    const qulonglong first = parts.value(0).toULongLong(&firstOk);
+    const qulonglong max   = parts.value(1).toULongLong(&maxOk);
+    if(parts.size() != 2 || !firstOk || !maxOk) {
+        return false;
+    }
+
+    url.setFragment({});
+    firstEntry = static_cast<size_t>(first);
+    maxEntries = static_cast<size_t>(max);
+    return true;
+}
 } // namespace Fooyin
