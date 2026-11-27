@@ -1,0 +1,820 @@
+/*
+ * Fooyin
+ * Copyright © 2026
+ *
+ * Fooyin is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * Fooyin is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Fooyin.  If not, see <http://www.gnu.org/licenses/>.
+ *
+ */
+
+#include "youtubeutils.h"
+
+#include <QCoreApplication>
+#include <QDateTime>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFileInfo>
+#include <QHash>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QLoggingCategory>
+#include <QProcess>
+#include <QRegularExpression>
+#include <QStandardPaths>
+#include <QUrl>
+#include <QUrlQuery>
+
+#include <mutex>
+
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+Q_LOGGING_CATEGORY(YOUTUBE, "fy.youtube")
+
+using namespace Qt::StringLiterals;
+
+namespace {
+std::mutex& configMutex()
+{
+    static std::mutex mutex;
+    return mutex;
+}
+
+Fooyin::YouTube::Config& configStore()
+{
+    static Fooyin::YouTube::Config config;
+    return config;
+}
+
+std::mutex& cacheMutex()
+{
+    static std::mutex mutex;
+    return mutex;
+}
+
+QHash<QString, Fooyin::YouTube::VideoInfo>& cacheStore()
+{
+    static QHash<QString, Fooyin::YouTube::VideoInfo> cache;
+    return cache;
+}
+
+//! Minimum time a cached stream URL must still be valid for to be reused
+constexpr qint64 StreamExpiryMarginMs = 20LL * 60 * 1000;
+//! Assumed lifetime of a stream URL without an expire parameter
+constexpr qint64 DefaultStreamLifetimeMs = 3LL * 60 * 60 * 1000;
+
+QString jsonString(const QJsonObject& object, const char* key)
+{
+    const QJsonValue value = object.value(QLatin1String{key});
+    if(value.isString()) {
+        return value.toString().trimmed();
+    }
+    if(value.isDouble()) {
+        return QString::number(value.toDouble(), 'g', 15);
+    }
+    return {};
+}
+
+//! Decodes a query value, treating '+' as a space like HTML forms (foo_youtube encodes queries this way)
+QString formQueryValue(const QUrl& url, const QString& key)
+{
+    QString query = url.query(QUrl::FullyEncoded);
+    query.replace(u'+', u"%20"_s);
+    return QUrlQuery{query}.queryItemValue(key, QUrl::FullyDecoded).trimmed();
+}
+
+qint64 streamExpiry(const QString& streamUrl)
+{
+    const QUrl url{streamUrl};
+    bool ok{false};
+    qint64 expire = QUrlQuery{url}.queryItemValue(u"expire"_s).toLongLong(&ok);
+    if(!ok) {
+        static const QRegularExpression pathExpire{uR"(/expire/(\d+))"_s};
+        const auto match = pathExpire.match(url.path());
+        if(match.hasMatch()) {
+            expire = match.captured(1).toLongLong(&ok);
+        }
+    }
+    if(ok && expire > 0) {
+        return expire * 1000;
+    }
+    return QDateTime::currentMSecsSinceEpoch() + DefaultStreamLifetimeMs;
+}
+
+QString prettyCodec(const QString& codec)
+{
+    const QString lower = codec.toLower();
+    if(lower.startsWith("opus"_L1)) {
+        return u"Opus"_s;
+    }
+    if(lower.startsWith("mp4a"_L1) || lower == "aac"_L1) {
+        return u"AAC"_s;
+    }
+    if(lower.startsWith("vorbis"_L1)) {
+        return u"Vorbis"_s;
+    }
+    if(lower == "none"_L1) {
+        return {};
+    }
+    return codec;
+}
+
+QString stripTopic(QString channel)
+{
+    if(channel.endsWith(" - Topic"_L1)) {
+        channel.chop(8);
+    }
+    return channel.trimmed();
+}
+
+//! Most recently used LibreWolf profile folder (yt-dlp reads it as a Firefox profile)
+QString libreWolfProfile()
+{
+    const QStringList bases{
+        QDir::homePath() + "/AppData/Roaming/librewolf/Profiles"_L1,
+        QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + "/librewolf/Profiles"_L1,
+        QDir::homePath() + "/.librewolf"_L1,
+    };
+
+    QString best;
+    QDateTime bestTime;
+    for(const QString& base : bases) {
+        const QDir dir{base};
+        const auto entries = dir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
+        for(const QFileInfo& entry : entries) {
+            const QFileInfo cookies{entry.absoluteFilePath() + "/cookies.sqlite"_L1};
+            if(cookies.isFile() && (best.isEmpty() || cookies.lastModified() > bestTime)) {
+                best     = entry.absoluteFilePath();
+                bestTime = cookies.lastModified();
+            }
+        }
+    }
+    return best;
+}
+} // namespace
+
+namespace Fooyin::YouTube {
+Config config()
+{
+    const std::scoped_lock lock{configMutex()};
+    return configStore();
+}
+
+void setConfig(const Config& config)
+{
+    const std::scoped_lock lock{configMutex()};
+    configStore() = config;
+}
+
+QString ytdlpExecutable()
+{
+    const QString configured = config().ytdlpPath.trimmed();
+    if(!configured.isEmpty()) {
+        return QDir::fromNativeSeparators(configured);
+    }
+
+    if(const QString onPath = QStandardPaths::findExecutable(u"yt-dlp"_s); !onPath.isEmpty()) {
+        return onPath;
+    }
+
+    const QStringList candidates{
+        QCoreApplication::applicationDirPath() + "/yt-dlp.exe"_L1,
+        QDir::homePath() + "/bin/yt-dlp.exe"_L1,
+        QDir::homePath() + "/bin/yt-dlp"_L1,
+        QDir::homePath() + "/.local/bin/yt-dlp"_L1,
+        QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
+            + "/Microsoft/WinGet/Links/yt-dlp.exe"_L1,
+    };
+    for(const QString& candidate : candidates) {
+        if(QFileInfo{candidate}.isFile()) {
+            return candidate;
+        }
+    }
+
+    return u"yt-dlp"_s;
+}
+
+QList<std::pair<QString, QString>> loginBrowsers()
+{
+    return {
+        {u"librewolf"_s, u"LibreWolf"_s}, {u"firefox"_s, u"Firefox"_s}, {u"chrome"_s, u"Google Chrome"_s},
+        {u"edge"_s, u"Microsoft Edge"_s}, {u"opera"_s, u"Opera"_s},     {u"brave"_s, u"Brave"_s},
+        {u"vivaldi"_s, u"Vivaldi"_s},     {u"chromium"_s, u"Chromium"_s},
+    };
+}
+
+QStringList loginArgs(const Config& cfg)
+{
+    if(const QString file = cfg.cookiesFile.trimmed(); !file.isEmpty()) {
+        return {u"--cookies"_s, QDir::toNativeSeparators(file)};
+    }
+
+    const QString browser = cfg.loginBrowser.trimmed().toLower();
+    if(browser.isEmpty()) {
+        return {};
+    }
+
+    QString profile = cfg.loginProfile.trimmed();
+    QString name    = browser;
+    if(browser == "librewolf"_L1) {
+        name = u"firefox"_s;
+        if(profile.isEmpty()) {
+            profile = libreWolfProfile();
+        }
+    }
+
+    return {u"--cookies-from-browser"_s, profile.isEmpty() ? name : name + u':' + QDir::toNativeSeparators(profile)};
+}
+
+bool isLoginRequiredError(const QString& error)
+{
+    return error.contains("confirm your age"_L1, Qt::CaseInsensitive)
+        || error.contains("age-restricted"_L1, Qt::CaseInsensitive)
+        || error.contains("inappropriate for some users"_L1, Qt::CaseInsensitive)
+        || error.contains("Sign in to confirm"_L1, Qt::CaseInsensitive)
+        || error.contains("--cookies"_L1, Qt::CaseInsensitive);
+}
+
+bool isYouTubeHost(const QString& host)
+{
+    const QString lower = host.toLower();
+    return lower == "youtube.com"_L1 || lower.endsWith(".youtube.com"_L1) || lower == "youtu.be"_L1
+        || lower == "youtube-nocookie.com"_L1 || lower.endsWith(".youtube-nocookie.com"_L1);
+}
+
+bool isValidVideoId(const QString& id)
+{
+    static const QRegularExpression pattern{uR"(^[A-Za-z0-9_-]{11}$)"_s};
+    return pattern.match(id).hasMatch();
+}
+
+Link parseLink(const QString& path)
+{
+    QString input = path.trimmed();
+    if(input.isEmpty()) {
+        return {};
+    }
+
+    if(input.startsWith("fy+"_L1, Qt::CaseInsensitive)) {
+        input = input.mid(3);
+        const QUrl url{input};
+        const QString scheme = url.scheme().toLower();
+
+        if(scheme == "search"_L1) {
+            Link link;
+            link.type  = LinkType::Search;
+            link.query = formQueryValue(url, u"query"_s);
+            link.limit = formQueryValue(url, u"limit"_s).toInt();
+            link.pos   = formQueryValue(url, u"pos"_s).toInt();
+            return link.query.isEmpty() ? Link{} : link;
+        }
+        if(scheme == "playlist"_L1 || scheme == "channel"_L1) {
+            Link link;
+            link.type = scheme == "playlist"_L1 ? LinkType::Playlist : LinkType::Channel;
+            link.id   = formQueryValue(url, u"id"_s);
+            return link.id.isEmpty() ? Link{} : link;
+        }
+        if(scheme != "http"_L1 && scheme != "https"_L1) {
+            return {};
+        }
+    }
+
+    const QUrl url{input};
+    const QString scheme = url.scheme().toLower();
+    if((scheme != "http"_L1 && scheme != "https"_L1) || !isYouTubeHost(url.host())) {
+        return {};
+    }
+
+    const QString host     = url.host().toLower();
+    const QUrlQuery query{url};
+    const QStringList segs = url.path().split(u'/', Qt::SkipEmptyParts);
+
+    if(host == "youtu.be"_L1) {
+        if(!segs.isEmpty() && isValidVideoId(segs.constFirst())) {
+            return {.type = LinkType::Video, .id = segs.constFirst()};
+        }
+        return {};
+    }
+
+    if(segs.isEmpty()) {
+        return {};
+    }
+
+    const QString first = segs.constFirst();
+
+    if(first == "watch"_L1) {
+        if(const QString id = query.queryItemValue(u"v"_s); isValidVideoId(id)) {
+            return {.type = LinkType::Video, .id = id};
+        }
+        if(const QString list = query.queryItemValue(u"list"_s); !list.isEmpty()) {
+            return {.type = LinkType::Playlist, .id = list};
+        }
+        return {};
+    }
+
+    if(first == "playlist"_L1) {
+        if(const QString list = query.queryItemValue(u"list"_s); !list.isEmpty()) {
+            return {.type = LinkType::Playlist, .id = list};
+        }
+        return {};
+    }
+
+    if((first == "shorts"_L1 || first == "embed"_L1 || first == "live"_L1 || first == "v"_L1) && segs.size() > 1
+       && isValidVideoId(segs.at(1))) {
+        return {.type = LinkType::Video, .id = segs.at(1)};
+    }
+
+    if(first == "channel"_L1 && segs.size() > 1) {
+        return {.type = LinkType::Channel, .id = segs.at(1)};
+    }
+
+    if(first.startsWith(u'@') || ((first == "c"_L1 || first == "user"_L1) && segs.size() > 1)) {
+        const QString base = first.startsWith(u'@') ? first : first + u'/' + segs.at(1);
+        return {.type = LinkType::Channel, .channelUrl = u"https://www.youtube.com/"_s + base};
+    }
+
+    if(first == "results"_L1) {
+        if(const QString q = query.queryItemValue(u"search_query"_s, QUrl::FullyDecoded); !q.isEmpty()) {
+            return {.type = LinkType::Search, .query = QString{q}.replace(u'+', u' ')};
+        }
+    }
+
+    return {};
+}
+
+QString videoTrackPath(const QString& videoId)
+{
+    return u"fy+https://www.youtube.com/watch?v="_s + videoId;
+}
+
+QString watchUrl(const QString& videoId)
+{
+    return u"https://www.youtube.com/watch?v="_s + videoId;
+}
+
+QString ytdlpTarget(const Link& link)
+{
+    switch(link.type) {
+        case LinkType::Video:
+            return watchUrl(link.id);
+        case LinkType::Playlist:
+            // Mixes ("RD" + video id) need a seed video
+            if(link.id.startsWith("RD"_L1) && link.id.size() == 13 && isValidVideoId(link.id.mid(2))) {
+                return u"https://www.youtube.com/watch?v=%1&list=%2"_s.arg(link.id.mid(2), link.id);
+            }
+            return u"https://www.youtube.com/playlist?list="_s + link.id;
+        case LinkType::Channel:
+            if(!link.channelUrl.isEmpty()) {
+                return link.channelUrl + "/videos"_L1;
+            }
+            return u"https://www.youtube.com/channel/%1/videos"_s.arg(link.id);
+        case LinkType::Search: {
+            const int count = std::max(link.limit > 0 ? link.limit : config().searchResults, 1) + std::max(link.pos, 0);
+            return u"ytsearch%1:%2"_s.arg(count).arg(link.query);
+        }
+        case LinkType::None:
+            break;
+    }
+    return {};
+}
+
+QString describeLink(const Link& link)
+{
+    switch(link.type) {
+        case LinkType::Video:
+            return QCoreApplication::translate("YouTube", "YouTube video %1").arg(link.id);
+        case LinkType::Playlist:
+            return QCoreApplication::translate("YouTube", "YouTube playlist %1").arg(link.id);
+        case LinkType::Channel:
+            return QCoreApplication::translate("YouTube", "YouTube channel %1")
+                .arg(link.id.isEmpty() ? link.channelUrl : link.id);
+        case LinkType::Search:
+            return QCoreApplication::translate("YouTube", "YouTube search: %1").arg(link.query);
+        case LinkType::None:
+            break;
+    }
+    return {};
+}
+
+VideoInfo parseVideo(const QJsonObject& object)
+{
+    VideoInfo info;
+    info.id      = jsonString(object, "id");
+    info.title   = jsonString(object, "title");
+    info.channel = jsonString(object, "channel");
+    if(info.channel.isEmpty()) {
+        info.channel = jsonString(object, "uploader");
+    }
+    info.artist = jsonString(object, "artist");
+    if(info.artist.isEmpty()) {
+        info.artist = jsonString(object, "creator");
+    }
+    info.track      = jsonString(object, "track");
+    info.album      = jsonString(object, "album");
+    info.uploadDate = jsonString(object, "upload_date");
+    info.webpageUrl = jsonString(object, "webpage_url");
+    if(info.webpageUrl.isEmpty() && isValidVideoId(info.id)) {
+        info.webpageUrl = watchUrl(info.id);
+    }
+    info.thumbnail = jsonString(object, "thumbnail");
+    if(info.thumbnail.isEmpty()) {
+        const QJsonArray thumbs = object.value("thumbnails"_L1).toArray();
+        if(!thumbs.isEmpty()) {
+            info.thumbnail = jsonString(thumbs.last().toObject(), "url");
+        }
+    }
+    info.durationMs = static_cast<uint64_t>(std::max(0.0, object.value("duration"_L1).toDouble()) * 1000.0);
+    info.isLive     = object.value("is_live"_L1).toBool() || jsonString(object, "live_status") == "is_live"_L1;
+
+    // With a single selected format the stream details are at the top level
+    QJsonObject format = object;
+    if(jsonString(object, "url").isEmpty()) {
+        const QJsonArray requested = object.value("requested_formats"_L1).toArray();
+        for(const auto& value : requested) {
+            const QJsonObject candidate = value.toObject();
+            if(jsonString(candidate, "acodec") != "none"_L1) {
+                format = candidate;
+                break;
+            }
+        }
+    }
+
+    const QString url = jsonString(format, "url");
+    if(url.startsWith("http"_L1)) {
+        info.streamUrl   = url;
+        info.expiresAtMs = streamExpiry(url);
+        info.codec       = prettyCodec(jsonString(format, "acodec"));
+        info.bitrate     = static_cast<int>(format.value("abr"_L1).toDouble());
+        if(info.bitrate <= 0) {
+            info.bitrate = static_cast<int>(format.value("tbr"_L1).toDouble());
+        }
+        info.sampleRate = format.value("asr"_L1).toInt();
+        info.channels   = format.value("audio_channels"_L1).toInt();
+    }
+
+    return info;
+}
+
+std::vector<VideoInfo> parseEntries(const QJsonObject& object)
+{
+    std::vector<VideoInfo> videos;
+
+    const QJsonArray entries = object.value("entries"_L1).toArray();
+    for(const auto& value : entries) {
+        const QJsonObject entry = value.toObject();
+        // Channel pages without a tab can nest playlists ("Videos", "Shorts"...)
+        if(entry.contains("entries"_L1)) {
+            auto nested = parseEntries(entry);
+            videos.insert(videos.end(), nested.begin(), nested.end());
+            continue;
+        }
+
+        VideoInfo info = parseVideo(entry);
+        info.streamUrl.clear(); // flat entries carry the page url, not a stream
+        if(!isValidVideoId(info.id)) {
+            const Link link = parseLink(jsonString(entry, "url"));
+            if(link.type != LinkType::Video) {
+                continue;
+            }
+            info.id = link.id;
+        }
+        if(info.title.isEmpty() || info.title == "[Private video]"_L1 || info.title == "[Deleted video]"_L1) {
+            continue;
+        }
+        info.webpageUrl = watchUrl(info.id);
+        videos.push_back(info);
+    }
+
+    if(videos.empty() && isValidVideoId(jsonString(object, "id")) && !object.contains("entries"_L1)) {
+        VideoInfo info = parseVideo(object);
+        info.streamUrl.clear(); // not necessarily the configured audio format
+        videos.push_back(info);
+    }
+
+    return videos;
+}
+
+void applyToTrack(const VideoInfo& info, Track& track, bool splitArtistTitle)
+{
+    QString title  = info.title;
+    QString artist = info.artist;
+
+    if(!info.track.isEmpty() && !artist.isEmpty()) {
+        title = info.track;
+    }
+    else if(!artist.isEmpty() && title.startsWith(artist + " - "_L1, Qt::CaseInsensitive)) {
+        title = title.mid(artist.size() + 3).trimmed();
+    }
+    else if(splitArtistTitle && artist.isEmpty()) {
+        const qsizetype sep = title.indexOf(" - "_L1);
+        if(sep > 0) {
+            artist = title.left(sep).trimmed();
+            title  = title.mid(sep + 3).trimmed();
+        }
+    }
+    if(artist.isEmpty()) {
+        artist = stripTopic(info.channel);
+    }
+
+    if(!title.isEmpty()) {
+        track.setTitle(title);
+    }
+    if(!artist.isEmpty()) {
+        track.setArtists({artist});
+    }
+    if(!info.album.isEmpty()) {
+        track.setAlbum(info.album);
+    }
+    if(info.uploadDate.size() == 8) {
+        track.setDate(u"%1-%2-%3"_s.arg(info.uploadDate.left(4), info.uploadDate.mid(4, 2), info.uploadDate.mid(6, 2)));
+    }
+    if(info.durationMs > 0) {
+        track.setDuration(info.durationMs);
+    }
+    if(!info.codec.isEmpty()) {
+        track.setCodec(info.codec);
+    }
+    if(info.bitrate > 0) {
+        track.setBitrate(info.bitrate);
+    }
+    if(info.sampleRate > 0) {
+        track.setSampleRate(info.sampleRate);
+    }
+    if(info.channels > 0) {
+        track.setChannels(info.channels);
+    }
+    if(!info.id.isEmpty()) {
+        track.replaceExtraTag(u"YOUTUBE_ID"_s, info.id);
+    }
+    if(!info.channel.isEmpty()) {
+        track.replaceExtraTag(u"YOUTUBE_CHANNEL"_s, info.channel);
+    }
+    if(!info.title.isEmpty()) {
+        track.replaceExtraTag(u"YOUTUBE_TITLE"_s, info.title);
+    }
+    if(!info.webpageUrl.isEmpty()) {
+        track.setComment(info.webpageUrl);
+    }
+}
+
+Track trackForVideo(const VideoInfo& info)
+{
+    Track track{videoTrackPath(info.id)};
+    applyToTrack(info, track, config().splitArtistTitle);
+    track.setMetadataWasRead(true);
+    return track;
+}
+
+QStringList baseArgs()
+{
+    const Config cfg = config();
+    QStringList args{u"--no-warnings"_s, u"--no-progress"_s, u"--no-update"_s, u"--encoding"_s, u"utf-8"_s};
+    args.append(loginArgs(cfg));
+    if(const QString extra = cfg.extraArgs.trimmed(); !extra.isEmpty()) {
+        args.append(QProcess::splitCommand(extra));
+    }
+    return args;
+}
+
+QStringList listArgs(const Link& link)
+{
+    QStringList args = baseArgs();
+    args << u"--flat-playlist"_s << u"-J"_s;
+    if(link.type == LinkType::Search && link.pos > 0) {
+        args << u"--playlist-start"_s << QString::number(link.pos + 1);
+    }
+    args << u"--"_s << ytdlpTarget(link);
+    return args;
+}
+
+QStringList resolveArgs(const QString& videoId)
+{
+    QStringList args = baseArgs();
+    QString format   = config().format.trimmed();
+    if(format.isEmpty()) {
+        format = QString::fromLatin1(DefaultFormat);
+    }
+    args << u"--no-playlist"_s << u"-f"_s << format << u"-J"_s << u"--"_s << watchUrl(videoId);
+    return args;
+}
+
+void configureProcess(QProcess& process)
+{
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert(u"PYTHONUTF8"_s, u"1"_s);
+    env.insert(u"PYTHONIOENCODING"_s, u"utf-8"_s);
+    process.setProcessEnvironment(env);
+    process.setProcessChannelMode(QProcess::SeparateChannels);
+#ifdef Q_OS_WIN
+    process.setCreateProcessArgumentsModifier(
+        [](QProcess::CreateProcessArguments* args) { args->flags |= CREATE_NO_WINDOW; });
+#endif
+}
+
+QString errorFromOutput(const QByteArray& stderrData)
+{
+    const QStringList lines = QString::fromUtf8(stderrData).split(u'\n', Qt::SkipEmptyParts);
+
+    QString error;
+    for(auto it = lines.crbegin(); it != lines.crend(); ++it) {
+        if(it->startsWith("ERROR"_L1)) {
+            error = it->trimmed();
+            break;
+        }
+    }
+    if(error.isEmpty() && !lines.isEmpty()) {
+        error = lines.constLast().trimmed();
+    }
+    if(isLoginRequiredError(error)) {
+        error += QCoreApplication::translate("YouTube", " (Sign in to YouTube in your browser and select it under "
+                                                        "Settings > Playback > YouTube.)");
+    }
+    return error;
+}
+
+RunResult runYtdlp(const QStringList& args, int timeoutMs, const std::stop_token& token)
+{
+    RunResult result;
+
+    const QString program = ytdlpExecutable();
+
+    QProcess process;
+    configureProcess(process);
+    process.start(program, args, QIODevice::ReadOnly);
+    if(!process.waitForStarted(15000)) {
+        result.error = QCoreApplication::translate("YouTube", "Could not run yt-dlp (%1): %2")
+                           .arg(QDir::toNativeSeparators(program), process.errorString());
+        qCWarning(YOUTUBE) << result.error;
+        return result;
+    }
+
+    QElapsedTimer timer;
+    timer.start();
+
+    QByteArray output;
+    QByteArray errors;
+    while(!process.waitForFinished(100)) {
+        output += process.readAllStandardOutput();
+        errors += process.readAllStandardError();
+        if(process.state() == QProcess::NotRunning) {
+            break;
+        }
+        if(token.stop_requested()) {
+            process.kill();
+            process.waitForFinished(2000);
+            result.error = QCoreApplication::translate("YouTube", "Cancelled");
+            return result;
+        }
+        if(timer.elapsed() > timeoutMs) {
+            process.kill();
+            process.waitForFinished(2000);
+            result.error = QCoreApplication::translate("YouTube", "yt-dlp timed out");
+            qCWarning(YOUTUBE) << result.error;
+            return result;
+        }
+    }
+    output += process.readAllStandardOutput();
+    errors += process.readAllStandardError();
+
+    if(process.exitStatus() != QProcess::NormalExit || (process.exitCode() != 0 && output.trimmed().isEmpty())) {
+        result.error = errorFromOutput(errors);
+        if(result.error.isEmpty()) {
+            result.error = QCoreApplication::translate("YouTube", "yt-dlp failed (exit code %1)").arg(process.exitCode());
+        }
+        qCWarning(YOUTUBE) << "yt-dlp failed:" << result.error;
+        return result;
+    }
+
+    result.ok     = true;
+    result.output = output;
+    return result;
+}
+
+ListResult listVideos(const Link& link, const std::stop_token& token)
+{
+    ListResult list;
+    if(!link.isValid()) {
+        list.error = QCoreApplication::translate("YouTube", "Not a YouTube link");
+        return list;
+    }
+
+    const RunResult result = runYtdlp(listArgs(link), ListTimeoutMs, token);
+    if(!result.ok) {
+        list.error = result.error;
+        return list;
+    }
+
+    QJsonParseError parseError;
+    const QJsonDocument doc = QJsonDocument::fromJson(result.output, &parseError);
+    if(!doc.isObject()) {
+        list.error = QCoreApplication::translate("YouTube", "Unexpected yt-dlp output: %1").arg(parseError.errorString());
+        return list;
+    }
+
+    const QJsonObject object = doc.object();
+    list.videos              = parseEntries(object);
+
+    if(link.type == LinkType::Search) {
+        list.title = link.query;
+    }
+    else if(link.type == LinkType::Channel) {
+        list.title = stripTopic(jsonString(object, "channel"));
+        if(list.title.isEmpty()) {
+            list.title = jsonString(object, "uploader");
+        }
+    }
+    if(list.title.isEmpty()) {
+        list.title = jsonString(object, "title");
+    }
+    if(list.title.endsWith(" - Videos"_L1)) {
+        list.title.chop(9);
+    }
+
+    for(const VideoInfo& video : list.videos) {
+        // Flat entries have metadata but no stream; keep any fuller entry already cached
+        if(!cachedVideo(video.id)) {
+            cacheVideo(video);
+        }
+    }
+
+    return list;
+}
+
+std::optional<VideoInfo> cachedVideo(const QString& videoId)
+{
+    const std::scoped_lock lock{cacheMutex()};
+    const auto it = cacheStore().constFind(videoId);
+    if(it == cacheStore().cend()) {
+        return {};
+    }
+    return it.value();
+}
+
+void cacheVideo(const VideoInfo& info)
+{
+    if(info.id.isEmpty()) {
+        return;
+    }
+    const std::scoped_lock lock{cacheMutex()};
+    cacheStore().insert(info.id, info);
+}
+
+std::optional<VideoInfo> resolveVideo(const QString& videoId, bool forceRefresh, const std::stop_token& token,
+                                      QString* error)
+{
+    if(!forceRefresh) {
+        if(auto cached = cachedVideo(videoId); cached && !cached->streamUrl.isEmpty()) {
+            const qint64 now = QDateTime::currentMSecsSinceEpoch();
+            if(cached->isLive || cached->expiresAtMs - now > StreamExpiryMarginMs) {
+                return cached;
+            }
+        }
+    }
+
+    qCDebug(YOUTUBE) << "Resolving" << videoId;
+    const RunResult result = runYtdlp(resolveArgs(videoId), ResolveTimeoutMs, token);
+    if(!result.ok) {
+        if(error) {
+            *error = result.error;
+        }
+        return {};
+    }
+
+    QJsonParseError parseError;
+    const QJsonDocument doc = QJsonDocument::fromJson(result.output, &parseError);
+    if(!doc.isObject()) {
+        if(error) {
+            *error = QCoreApplication::translate("YouTube", "Unexpected yt-dlp output: %1").arg(parseError.errorString());
+        }
+        return {};
+    }
+
+    VideoInfo info = parseVideo(doc.object());
+    if(info.id.isEmpty()) {
+        info.id = videoId;
+    }
+    if(info.streamUrl.isEmpty()) {
+        if(error) {
+            *error = QCoreApplication::translate("YouTube", "No playable audio stream found");
+        }
+        return {};
+    }
+
+    cacheVideo(info);
+    return info;
+}
+} // namespace Fooyin::YouTube

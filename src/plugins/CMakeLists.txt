@@ -30,6 +30,7 @@ set(FOOYIN_KNOWN_PLUGINS
     rgscanner
     rubberband
     keybpm
+    youtube
     scrobbler
     sdl
     sleepinhibitor
@@ -68,6 +69,7 @@ set(FOOYIN_DEFAULT_PLUGINS
     rgscanner
     rubberband
     keybpm
+    youtube
     scrobbler
     sdl
     sleepinhibitor
@@ -160,6 +162,7 @@ fooyin_add_selected_plugin(runservices)
 fooyin_add_selected_plugin(rgscanner)
 fooyin_add_selected_plugin(rubberband)
 fooyin_add_selected_plugin(keybpm)
+fooyin_add_selected_plugin(youtube)
 fooyin_add_selected_plugin(scrobbler)
 fooyin_add_selected_plugin(sdl)
 fooyin_add_selected_plugin(sleepinhibitor)

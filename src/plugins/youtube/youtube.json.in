@@ -1,0 +1,15 @@
+{
+    "Name" : "YouTube Source",
+    "Version" : "${FOOYIN_VERSION}",
+    "Author" : "fooyin (custom build)",
+    "Copyright" : "Copyright © 2026",
+    "License" : [ "Fooyin is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version.",
+                  "",
+                  "Fooyin is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License for more details.",
+                  "",
+                  "You should have received a copy of the GNU General Public License along with Fooyin.  If not, see <http://www.gnu.org/licenses/>"
+                ],
+    "Category" : "Online Services",
+    "Description" : "Search YouTube, add videos, playlists and channels to playlists and play their audio (uses yt-dlp). Reads foo_youtube (foobar2000) links.",
+    "Url" : "https://github.com/fooyin/fooyin"
+}

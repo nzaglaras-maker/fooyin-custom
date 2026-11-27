@@ -1,0 +1,193 @@
+/*
+ * Fooyin
+ * Copyright © 2026
+ *
+ * Fooyin is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * Fooyin is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Fooyin.  If not, see <http://www.gnu.org/licenses/>.
+ *
+ */
+
+#pragma once
+
+#include <core/track.h>
+
+#include <QJsonObject>
+#include <QList>
+#include <QString>
+#include <QStringList>
+
+#include <optional>
+#include <stop_token>
+#include <utility>
+#include <vector>
+
+class QProcess;
+
+namespace Fooyin::YouTube {
+constexpr auto YouTubePageId        = "Fooyin.Page.Playback.YouTube";
+constexpr auto YtdlpPathSetting     = "YouTube/YtdlpPath";
+constexpr auto FormatSetting        = "YouTube/Format";
+constexpr auto ExtraArgsSetting     = "YouTube/ExtraArgs";
+constexpr auto SearchResultsSetting = "YouTube/SearchResults";
+constexpr auto SplitTitleSetting    = "YouTube/SplitArtistTitle";
+constexpr auto LoginBrowserSetting  = "YouTube/LoginBrowser";
+constexpr auto LoginProfileSetting  = "YouTube/LoginBrowserProfile";
+constexpr auto CookiesFileSetting   = "YouTube/CookiesFile";
+
+constexpr auto DefaultFormat        = "bestaudio/best";
+constexpr int DefaultSearchResults  = 20;
+constexpr int ResolveTimeoutMs      = 60 * 1000;
+constexpr int ListTimeoutMs         = 3 * 60 * 1000;
+
+//! Settings shared with decoder/reader worker threads
+struct Config
+{
+    QString ytdlpPath;
+    QString format{QString::fromLatin1(DefaultFormat)};
+    QString extraArgs;
+    int searchResults{DefaultSearchResults};
+    bool splitArtistTitle{true};
+    //! Browser whose YouTube login yt-dlp reuses (--cookies-from-browser), empty for none
+    QString loginBrowser;
+    //! Optional browser profile name or path
+    QString loginProfile;
+    //! Netscape cookies.txt file (--cookies); takes precedence over the browser
+    QString cookiesFile;
+};
+
+//! Browsers offered for the YouTube login: id (as stored) and display name
+[[nodiscard]] QList<std::pair<QString, QString>> loginBrowsers();
+//! yt-dlp arguments for the configured login (empty when none)
+[[nodiscard]] QStringList loginArgs(const Config& config);
+//! True when an error means YouTube wants a signed-in (age-verified) account
+[[nodiscard]] bool isLoginRequiredError(const QString& error);
+
+[[nodiscard]] Config config();
+void setConfig(const Config& config);
+
+//! The yt-dlp executable to run: the configured path, else one found on PATH / in common places
+[[nodiscard]] QString ytdlpExecutable();
+
+enum class LinkType : uint8_t
+{
+    None = 0,
+    Video,
+    Playlist,
+    Channel,
+    Search,
+};
+
+struct Link
+{
+    LinkType type{LinkType::None};
+    //! Video id, playlist id or channel id
+    QString id;
+    //! Search query
+    QString query;
+    //! Channel URL for handle/custom/user channel links (no channel id)
+    QString channelUrl;
+    int limit{0};
+    int pos{0};
+
+    [[nodiscard]] bool isValid() const
+    {
+        return type != LinkType::None;
+    }
+};
+
+//! Parses foo_youtube links (fy+https://..., fy+search://, fy+playlist://, fy+channel://) and plain YouTube URLs
+[[nodiscard]] Link parseLink(const QString& path);
+[[nodiscard]] bool isYouTubeHost(const QString& host);
+[[nodiscard]] bool isValidVideoId(const QString& id);
+
+//! Path stored in playlists for a video: the foo_youtube form, fy+https://www.youtube.com/watch?v=ID
+[[nodiscard]] QString videoTrackPath(const QString& videoId);
+[[nodiscard]] QString watchUrl(const QString& videoId);
+//! What to hand yt-dlp for a link
+[[nodiscard]] QString ytdlpTarget(const Link& link);
+//! Human readable description for playlist/channel/search links
+[[nodiscard]] QString describeLink(const Link& link);
+
+struct VideoInfo
+{
+    QString id;
+    QString title;
+    QString channel;
+    QString artist;
+    QString track;
+    QString album;
+    QString uploadDate;
+    QString webpageUrl;
+    QString thumbnail;
+    uint64_t durationMs{0};
+    bool isLive{false};
+
+    // Resolved audio stream
+    QString streamUrl;
+    QString codec;
+    int bitrate{0};
+    int sampleRate{0};
+    int channels{0};
+    qint64 expiresAtMs{0};
+};
+
+[[nodiscard]] VideoInfo parseVideo(const QJsonObject& object);
+//! Parses the entries of a --flat-playlist -J dump
+[[nodiscard]] std::vector<VideoInfo> parseEntries(const QJsonObject& object);
+//! Writes video metadata into a playlist track
+void applyToTrack(const VideoInfo& info, Track& track, bool splitArtistTitle);
+[[nodiscard]] Track trackForVideo(const VideoInfo& info);
+
+//! Common yt-dlp arguments (incl. user extra arguments)
+[[nodiscard]] QStringList baseArgs();
+//! Arguments to list the videos of a playlist/channel/search link as JSON
+[[nodiscard]] QStringList listArgs(const Link& link);
+//! Arguments to resolve a single video and its audio stream as JSON
+[[nodiscard]] QStringList resolveArgs(const QString& videoId);
+//! Sets UTF-8 output and (on Windows) hides the console window
+void configureProcess(QProcess& process);
+//! Extracts the most useful error line from yt-dlp's stderr
+[[nodiscard]] QString errorFromOutput(const QByteArray& stderrData);
+
+struct RunResult
+{
+    bool ok{false};
+    QByteArray output;
+    QString error;
+};
+
+//! Runs yt-dlp synchronously (for worker threads). Aborts when @p token is stopped.
+[[nodiscard]] RunResult runYtdlp(const QStringList& args, int timeoutMs, const std::stop_token& token = {});
+
+/*!
+ * Resolves a video's metadata and audio stream URL, using a process-wide cache.
+ * Stream URLs expire, so a cached stream is only reused while it has some time left,
+ * unless @p forceRefresh is set.
+ */
+[[nodiscard]] std::optional<VideoInfo> resolveVideo(const QString& videoId, bool forceRefresh,
+                                                    const std::stop_token& token, QString* error);
+struct ListResult
+{
+    std::vector<VideoInfo> videos;
+    //! Playlist/channel title (or the search query)
+    QString title;
+    QString error;
+};
+
+//! Lists the videos of a link (playlist, channel, search or single video) by running yt-dlp synchronously
+[[nodiscard]] ListResult listVideos(const Link& link, const std::stop_token& token = {});
+
+//! Returns cached metadata (stream URL may be stale) without running yt-dlp
+[[nodiscard]] std::optional<VideoInfo> cachedVideo(const QString& videoId);
+void cacheVideo(const VideoInfo& info);
+} // namespace Fooyin::YouTube
