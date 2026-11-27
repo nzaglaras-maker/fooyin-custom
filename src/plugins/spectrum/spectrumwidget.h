@@ -84,6 +84,8 @@ public:
         bool showTooltip{false};
         bool fillSpectrum{true};
         bool interpolate{true};
+        //! Analyse and draw like foobar2000's spectrum
+        bool foobarMode{false};
         QString axisFont;
         QVariant colours;
         BackgroundConfig background;

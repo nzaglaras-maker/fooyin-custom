@@ -179,6 +179,7 @@ SpectrumConfigDialog::SpectrumConfigDialog(SpectrumWidget* spectrum, QWidget* pa
     , m_showTooltip{new QCheckBox(tr("Tooltip"), this)}
     , m_fillSpectrum{new QCheckBox(tr("Fill spectrum"), this)}
     , m_interpolate{new QCheckBox(tr("Interpolate"), this)}
+    , m_foobarMode{new QCheckBox(tr("foobar2000 mode"), this)}
     , m_axisFont{new FontButton(tr("Axis font") + ":"_L1, true, this)}
     , m_colourGroup{new QGroupBox(tr("Colours"), this)}
     , m_barGradientEnabled{new QCheckBox(tr("Bar gradient") + ":"_L1, this)}
@@ -295,6 +296,7 @@ SpectrumConfigDialog::SpectrumConfigDialog(SpectrumWidget* spectrum, QWidget* pa
     m_showTooltip->setToolTip(tr("Show frequency or note and level when hovering over the spectrum"));
     m_fillSpectrum->setToolTip(tr("Fill the spectrum area instead of drawing only the outline"));
     m_interpolate->setToolTip(tr("Smooth low-frequency bands when several bands map to the same FFT bin"));
+    m_foobarMode->setToolTip(tr("Analyse and draw bands like foobar2000's spectrum (mono mix, foobar levels and peak caps)"));
     m_barSpacing->setToolTip(tr("Horizontal gap between adjacent bars"));
     m_barSections->setToolTip(tr("Split each bar into this many vertical segments"));
     m_sectionSpacing->setToolTip(tr("Vertical gap between bar segments"));
@@ -412,6 +414,7 @@ SpectrumConfigDialog::SpectrumConfigDialog(SpectrumWidget* spectrum, QWidget* pa
     displayLayout->addWidget(m_showTooltip);
     displayLayout->addWidget(m_fillSpectrum);
     displayLayout->addWidget(m_interpolate);
+    displayLayout->addWidget(m_foobarMode);
 
     auto* barLayout = new QGridLayout();
 
@@ -562,6 +565,7 @@ SpectrumWidget::ConfigData SpectrumConfigDialog::config() const
         .showTooltip         = m_showTooltip->isChecked(),
         .fillSpectrum        = m_fillSpectrum->isChecked(),
         .interpolate         = m_interpolate->isChecked(),
+        .foobarMode          = m_foobarMode->isChecked(),
         .axisFont            = m_axisFont->isChecked() ? m_axisFont->buttonFont().toString() : QString{},
         .colours             = QVariant{},
         .background          = m_background->config(),
@@ -672,6 +676,7 @@ void SpectrumConfigDialog::setConfig(const SpectrumWidget::ConfigData& config)
     m_showTooltip->setChecked(config.showTooltip);
     m_fillSpectrum->setChecked(config.fillSpectrum);
     m_interpolate->setChecked(config.interpolate);
+    m_foobarMode->setChecked(config.foobarMode);
     m_axisFont->setChecked(!config.axisFont.isEmpty());
     m_axisFont->setButtonFont(config.axisFont.isEmpty() ? SpectrumAxisRenderer::defaultAxisFont(widget()->font())
                                                         : fontFromString(config.axisFont));
@@ -722,6 +727,7 @@ void SpectrumConfigDialog::mergeExternalConfig(const SpectrumWidget::ConfigData&
                         &SpectrumWidget::ConfigData::showVerticalGrid, &SpectrumWidget::ConfigData::showWhiteKeys,
                         &SpectrumWidget::ConfigData::showBlackKeys, &SpectrumWidget::ConfigData::showTooltip,
                         &SpectrumWidget::ConfigData::fillSpectrum, &SpectrumWidget::ConfigData::interpolate,
+                        &SpectrumWidget::ConfigData::foobarMode,
                         &SpectrumWidget::ConfigData::axisFont, &SpectrumWidget::ConfigData::colours,
                         &SpectrumWidget::ConfigData::background);
 }

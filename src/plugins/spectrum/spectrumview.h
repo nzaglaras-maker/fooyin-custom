@@ -32,6 +32,7 @@
 #include <QPointer>
 #include <QWidget>
 
+#include <utility>
 #include <vector>
 
 namespace Fooyin {
@@ -88,6 +89,7 @@ private:
     void tick();
     bool renderLatestSpectrum();
     bool updateLevelsFromSpectrum(const VisualisationSession::SpectrumWindow& spectrum);
+    void computeFoobarLevels(const VisualisationSession::SpectrumWindow& spectrum, std::vector<float>& levels) const;
 
     void paint(QPainter& painter, const QRect& rect, const QPalette& palette) const;
 
@@ -158,6 +160,8 @@ private:
     int m_bandMapBandCount;
     int m_bandMapMinFrequencyHz;
     int m_bandMapMaxFrequencyHz;
+    bool m_bandMapFoobar;
+    std::vector<std::pair<double, double>> m_bandEdgeBins;
     int m_lowResEnd;
 };
 } // namespace Spectrum

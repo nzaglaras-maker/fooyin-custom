@@ -42,6 +42,10 @@
 using namespace Qt::StringLiterals;
 
 constexpr auto A4NoteIndex = 57;
+// foobar2000 reads about 6 dB hotter than a calibrated (full-scale sine = 0 dB) spectrum
+constexpr float FoobarLevelOffsetDb = 6.0206F;
+// Bands starting above this fraction of Nyquist are left empty, like foobar2000
+constexpr double FoobarNyquistFraction = 0.99;
 
 namespace Fooyin::Spectrum {
 namespace {
@@ -165,6 +169,7 @@ SpectrumView::SpectrumView(EngineController* engine, QWidget* parent)
     , m_bandMapBandCount{0}
     , m_bandMapMinFrequencyHz{0}
     , m_bandMapMaxFrequencyHz{0}
+    , m_bandMapFoobar{false}
     , m_lowResEnd{-1}
 {
     setMouseTracking(true);
@@ -191,6 +196,11 @@ void SpectrumView::setConfig(const SpectrumWidget::ConfigData& config)
 {
     m_config = config;
     m_axisRenderer.setConfig(m_config);
+
+    // foobar2000 analyses a mono (L+R)/2 mix; otherwise take the loudest channel per bin
+    m_session->setChannelSelection({.mixMode = m_config.foobarMode
+                                                   ? VisualisationSession::ChannelSelection::MixMode::MonoAverage
+                                                   : VisualisationSession::ChannelSelection::MixMode::AllChannels});
 
     const size_t bandCount = effectiveBandCount();
     m_levels.assign(bandCount, 0.0F);
@@ -455,7 +465,11 @@ bool SpectrumView::updateLevelsFromSpectrum(const VisualisationSession::Spectrum
     std::vector nextLevels(m_levels.size(), 0.0F);
     bool changed{false};
 
-    for(size_t band{0}; band < m_levels.size() && band < m_bandBinRanges.size(); ++band) {
+    if(m_config.foobarMode) {
+        computeFoobarLevels(spectrum, nextLevels);
+    }
+
+    for(size_t band{0}; !m_config.foobarMode && band < m_levels.size() && band < m_bandBinRanges.size(); ++band) {
         const BandBinRange& range = m_bandBinRanges[band];
         if(!range.available) {
             continue;
@@ -469,7 +483,10 @@ bool SpectrumView::updateLevelsFromSpectrum(const VisualisationSession::Spectrum
         nextLevels[band] = magnitudeToScale(maxMagnitude, m_config.amplitudeMinDb, m_config.amplitudeMaxDb);
     }
 
-    if(m_lowResEnd >= 0 && m_config.interpolate && m_lowResIndices.size() >= 2) {
+    if(m_config.foobarMode) {
+        // Levels are already final
+    }
+    else if(m_lowResEnd >= 0 && m_config.interpolate && m_lowResIndices.size() >= 2) {
         std::vector<float> anchorLevels;
         anchorLevels.reserve(m_lowResIndices.size());
 
@@ -549,6 +566,49 @@ bool SpectrumView::updateLevelsFromSpectrum(const VisualisationSession::Spectrum
     }
 
     return changed;
+}
+
+void SpectrumView::computeFoobarLevels(const VisualisationSession::SpectrumWindow& spectrum,
+                                       std::vector<float>& levels) const
+{
+    // Each band covers [f0, f1) on a log scale. Narrow (low) bands sample the spectrum at their centre;
+    // wide (high) bands take their loudest bin.
+    const auto bins       = spectrum.bins();
+    const size_t binCount = bins.size();
+    if(binCount < 2) {
+        return;
+    }
+
+    const auto minDb = static_cast<float>(std::min(m_config.amplitudeMinDb, m_config.amplitudeMaxDb - 1));
+    const auto maxDb = static_cast<float>(std::max(m_config.amplitudeMaxDb, m_config.amplitudeMinDb + 1));
+
+    for(size_t band{0}; band < levels.size() && band < m_bandEdgeBins.size(); ++band) {
+        if(!m_bandBinRanges[band].available) {
+            levels[band] = 0.0F;
+            continue;
+        }
+
+        const auto [b0, b1] = m_bandEdgeBins[band];
+        float magnitude{0.0F};
+
+        if(b1 - b0 < 1.0) {
+            const double centre = std::clamp(0.5 * (b0 + b1), 0.0, static_cast<double>(binCount - 1));
+            const auto i        = static_cast<size_t>(centre);
+            const size_t j      = std::min(i + 1, binCount - 1);
+            const auto t        = static_cast<float>(centre - static_cast<double>(i));
+            magnitude           = (bins[i] * (1.0F - t)) + (bins[j] * t);
+        }
+        else {
+            const auto first = static_cast<size_t>(std::ceil(b0));
+            const auto last  = std::min(static_cast<size_t>(b1), binCount - 1);
+            for(size_t bin{first}; bin <= last; ++bin) {
+                magnitude = std::max(magnitude, bins[bin]);
+            }
+        }
+
+        const float db = (20.0F * std::log10(std::max(magnitude, 1.0e-9F))) + FoobarLevelOffsetDb;
+        levels[band]   = std::clamp((db - minDb) / (maxDb - minDb), 0.0F, 1.0F);
+    }
 }
 
 void SpectrumView::paint(QPainter& painter, const QRect& rect, const QPalette& palette) const
@@ -689,7 +749,10 @@ void SpectrumView::drawPeak(QPainter& painter, const QRectF& barRect, int peakHe
     }
 
     const auto dpr   = std::max<double>(m_geometryDpr, 1.0);
-    const auto peakY = std::clamp(barRect.bottom() - static_cast<double>(peakHeight), barRect.top(), barRect.bottom());
+    // foobar2000 draws its cap on the row just above the bar
+    const double capOffset = m_config.foobarMode ? 1.0 / dpr : 0.0;
+    const auto peakY       = std::clamp(barRect.bottom() - static_cast<double>(peakHeight) - capOffset, barRect.top(),
+                                        barRect.bottom());
     const auto deviceTop    = static_cast<int>(std::round(barRect.top() * dpr));
     const auto deviceBottom = static_cast<int>(std::round(barRect.bottom() * dpr));
     const auto deviceY
@@ -944,6 +1007,8 @@ void SpectrumView::invalidateBandMap()
     m_bandMapBandCount      = 0;
     m_bandMapMinFrequencyHz = 0;
     m_bandMapMaxFrequencyHz = 0;
+    m_bandMapFoobar         = false;
+    m_bandEdgeBins.clear();
 }
 
 void SpectrumView::ensureBandMap(const VisualisationSession::SpectrumWindow& spectrum)
@@ -956,11 +1021,13 @@ void SpectrumView::ensureBandMap(const VisualisationSession::SpectrumWindow& spe
 
     if(m_bandMapFftSize == spectrum.fftSize && m_bandMapSampleRate == spectrum.sampleRate
        && std::cmp_equal(m_bandMapBandCount, bandCount) && m_bandMapMinFrequencyHz == m_config.minFrequencyHz
-       && m_bandMapMaxFrequencyHz == m_config.maxFrequencyHz && m_bandBinRanges.size() == bandCount) {
+       && m_bandMapMaxFrequencyHz == m_config.maxFrequencyHz && m_bandMapFoobar == m_config.foobarMode
+       && m_bandBinRanges.size() == bandCount) {
         return;
     }
 
     m_bandBinRanges.assign(bandCount, {});
+    m_bandEdgeBins.clear();
     m_bandKeys.assign(bandCount, 1);
     m_bandCenterBins.assign(bandCount, 1.0);
     m_lowResIndices.clear();
@@ -980,6 +1047,27 @@ void SpectrumView::ensureBandMap(const VisualisationSession::SpectrumWindow& spe
         m_bandKeys[band]                = keyBin;
         m_bandBinRanges[band].available = centerFrequency <= static_cast<double>(nyquist);
     };
+
+    if(m_config.foobarMode && m_config.labelMode != LabelMode::Notes) {
+        // Band b spans minFreq * ratio^(b/n) .. minFreq * ratio^((b+1)/n)
+        const double ratio = static_cast<double>(maxFreq) / static_cast<double>(minFreq);
+        const auto count   = static_cast<double>(bandCount);
+        m_bandEdgeBins.resize(bandCount);
+        for(size_t band{0}; band < bandCount; ++band) {
+            const double f0 = static_cast<double>(minFreq) * std::pow(ratio, static_cast<double>(band) / count);
+            const double f1 = static_cast<double>(minFreq) * std::pow(ratio, static_cast<double>(band + 1) / count);
+            m_bandEdgeBins[band]            = {f0 / static_cast<double>(binFreq), f1 / static_cast<double>(binFreq)};
+            m_bandBinRanges[band].available = f0 < static_cast<double>(nyquist) * FoobarNyquistFraction;
+        }
+
+        m_bandMapFftSize        = spectrum.fftSize;
+        m_bandMapSampleRate     = spectrum.sampleRate;
+        m_bandMapBandCount      = static_cast<int>(bandCount);
+        m_bandMapMinFrequencyHz = m_config.minFrequencyHz;
+        m_bandMapMaxFrequencyHz = m_config.maxFrequencyHz;
+        m_bandMapFoobar         = true;
+        return;
+    }
 
     if(m_config.labelMode == LabelMode::Notes) {
         const int noteCount   = std::max(1, m_config.maxNote - m_config.minNote + 1);
@@ -1054,6 +1142,7 @@ void SpectrumView::ensureBandMap(const VisualisationSession::SpectrumWindow& spe
     m_bandMapBandCount      = static_cast<int>(bandCount);
     m_bandMapMinFrequencyHz = m_config.minFrequencyHz;
     m_bandMapMaxFrequencyHz = m_config.maxFrequencyHz;
+    m_bandMapFoobar         = false;
 }
 
 void SpectrumView::ensureStaticLayer(const QPalette& palette) const

@@ -94,7 +94,7 @@ constexpr auto MinAmplitudeHoldTimeMs     = 0;
 constexpr auto MaxAmplitudeHoldTimeMs     = 5000;
 constexpr auto DefaultAmplitudeHoldTimeMs = 0;
 constexpr auto MinAmplitudeGravity        = 0;
-constexpr auto MaxAmplitudeGravity        = 500;
+constexpr auto MaxAmplitudeGravity        = 2000;
 constexpr auto DefaultAmplitudeGravity    = 100;
 
 constexpr auto DefaultPeaksEnabled   = true;
