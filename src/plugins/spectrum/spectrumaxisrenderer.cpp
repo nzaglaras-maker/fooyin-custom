@@ -389,10 +389,7 @@ float SpectrumAxisRenderer::frequencyForBand(int band, int bandCount) const
 
     const float minFreq = effectiveMinFrequencyHz();
     const float maxFreq = std::max(minFreq + 1.0F, effectiveMaxFrequencyHz());
-    // foobar2000 bands are log slices of [min, max]; label each at its centre
-    const double t = m_config.foobarMode ? (static_cast<double>(band) + 0.5) / static_cast<double>(bandCount)
-                   : bandCount > 1       ? static_cast<double>(band) / static_cast<double>(bandCount - 1)
-                                         : 0.0;
+    const double t = bandCount > 1 ? static_cast<double>(band) / static_cast<double>(bandCount - 1) : 0.0;
     return minFreq * std::pow(maxFreq / minFreq, static_cast<float>(t));
 }
 

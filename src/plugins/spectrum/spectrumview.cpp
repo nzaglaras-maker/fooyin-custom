@@ -42,10 +42,9 @@
 using namespace Qt::StringLiterals;
 
 constexpr auto A4NoteIndex = 57;
-// foobar2000 reads about 6 dB hotter than a calibrated (full-scale sine = 0 dB) spectrum
-constexpr float FoobarLevelOffsetDb = 6.0206F;
-// Bands starting above this fraction of Nyquist are left empty, like foobar2000
-constexpr double FoobarNyquistFraction = 0.99;
+// foobar2000 mode was measured against foobar2000 1.6's Default UI spectrum with test tones and noise:
+// a full-scale sine reads 0 dB, bands are centred on min * (max/min)^(k/(n-1)), and a band whose centre is
+// at or above Nyquist stays empty.
 
 namespace Fooyin::Spectrum {
 namespace {
@@ -523,11 +522,19 @@ bool SpectrumView::updateLevelsFromSpectrum(const VisualisationSession::Spectrum
     }
 
     const auto raisePeak = [this, &changed](size_t peakBand, float level) {
-        if(!m_config.peaksEnabled || peakBand >= m_peakLevels.size() || level <= m_peakLevels[peakBand]) {
+        if(!m_config.peaksEnabled || peakBand >= m_peakLevels.size()) {
+            return;
+        }
+        // foobar2000 keeps re-arming the hold while the level stays at the cap (within about a pixel), so the
+        // cap only starts its hold once the level actually drops
+        static constexpr float RearmTolerance = 0.005F;
+        const bool rearm
+            = m_config.foobarMode && level > 0.0F && level >= m_peakLevels[peakBand] - RearmTolerance;
+        if(level <= m_peakLevels[peakBand] && !rearm) {
             return;
         }
 
-        m_peakLevels[peakBand]          = level;
+        m_peakLevels[peakBand]          = std::max(level, m_peakLevels[peakBand]);
         m_peakHoldRemainingMs[peakBand] = m_config.peakHoldTimeMs;
         changed                         = true;
     };
@@ -571,8 +578,8 @@ bool SpectrumView::updateLevelsFromSpectrum(const VisualisationSession::Spectrum
 void SpectrumView::computeFoobarLevels(const VisualisationSession::SpectrumWindow& spectrum,
                                        std::vector<float>& levels) const
 {
-    // Each band covers [f0, f1) on a log scale. Narrow (low) bands sample the spectrum at their centre;
-    // wide (high) bands take their loudest bin.
+    // Each band runs between the geometric midpoints to its neighbours and shows its loudest FFT bin.
+    // Bands too narrow to contain a bin (the lowest few) interpolate the spectrum at their centre.
     const auto bins       = spectrum.bins();
     const size_t binCount = bins.size();
     if(binCount < 2) {
@@ -589,24 +596,25 @@ void SpectrumView::computeFoobarLevels(const VisualisationSession::SpectrumWindo
         }
 
         const auto [b0, b1] = m_bandEdgeBins[band];
+        const double centreBin = std::sqrt(b0 * b1);
         float magnitude{0.0F};
 
-        if(b1 - b0 < 1.0) {
-            const double centre = std::clamp(0.5 * (b0 + b1), 0.0, static_cast<double>(binCount - 1));
+        const auto first = static_cast<size_t>(std::ceil(b0));
+        const auto last  = std::min(static_cast<size_t>(std::floor(b1)), binCount - 1);
+        if(first <= last) {
+            for(size_t bin{first}; bin <= last; ++bin) {
+                magnitude = std::max(magnitude, bins[bin]);
+            }
+        }
+        else {
+            const double centre = std::clamp(centreBin, 0.0, static_cast<double>(binCount - 1));
             const auto i        = static_cast<size_t>(centre);
             const size_t j      = std::min(i + 1, binCount - 1);
             const auto t        = static_cast<float>(centre - static_cast<double>(i));
             magnitude           = (bins[i] * (1.0F - t)) + (bins[j] * t);
         }
-        else {
-            const auto first = static_cast<size_t>(std::ceil(b0));
-            const auto last  = std::min(static_cast<size_t>(b1), binCount - 1);
-            for(size_t bin{first}; bin <= last; ++bin) {
-                magnitude = std::max(magnitude, bins[bin]);
-            }
-        }
 
-        const float db = (20.0F * std::log10(std::max(magnitude, 1.0e-9F))) + FoobarLevelOffsetDb;
+        const float db = 20.0F * std::log10(std::max(magnitude, 1.0e-9F));
         levels[band]   = std::clamp((db - minDb) / (maxDb - minDb), 0.0F, 1.0F);
     }
 }
@@ -1049,15 +1057,16 @@ void SpectrumView::ensureBandMap(const VisualisationSession::SpectrumWindow& spe
     };
 
     if(m_config.foobarMode && m_config.labelMode != LabelMode::Notes) {
-        // Band b spans minFreq * ratio^(b/n) .. minFreq * ratio^((b+1)/n)
-        const double ratio = static_cast<double>(maxFreq) / static_cast<double>(minFreq);
-        const auto count   = static_cast<double>(bandCount);
+        // Band k is centred on minFreq * ratio^(k/(n-1)) and spans half a step either side (log scale)
+        const double ratio    = static_cast<double>(maxFreq) / static_cast<double>(minFreq);
+        const double steps    = std::max(1.0, static_cast<double>(bandCount) - 1.0);
+        const double halfStep = std::pow(ratio, 0.5 / steps);
         m_bandEdgeBins.resize(bandCount);
         for(size_t band{0}; band < bandCount; ++band) {
-            const double f0 = static_cast<double>(minFreq) * std::pow(ratio, static_cast<double>(band) / count);
-            const double f1 = static_cast<double>(minFreq) * std::pow(ratio, static_cast<double>(band + 1) / count);
-            m_bandEdgeBins[band]            = {f0 / static_cast<double>(binFreq), f1 / static_cast<double>(binFreq)};
-            m_bandBinRanges[band].available = f0 < static_cast<double>(nyquist) * FoobarNyquistFraction;
+            const double centre = static_cast<double>(minFreq) * std::pow(ratio, static_cast<double>(band) / steps);
+            m_bandEdgeBins[band] = {centre / halfStep / static_cast<double>(binFreq),
+                                    centre * halfStep / static_cast<double>(binFreq)};
+            m_bandBinRanges[band].available = centre < static_cast<double>(nyquist);
         }
 
         m_bandMapFftSize        = spectrum.fftSize;
