@@ -34,6 +34,7 @@
 
 namespace Fooyin {
 class AudioLoader;
+class EditableLayout;
 class PlaylistHandler;
 class PlaylistInteractor;
 class SettingsManager;
@@ -41,7 +42,8 @@ class TrackSelectionController;
 struct TrackSelection;
 
 namespace YouTube {
-class YouTubeDialog;
+class YouTubeDownloader;
+class YouTubeWidget;
 
 class YouTubePlugin : public QObject,
                       public Plugin,
@@ -62,7 +64,8 @@ public:
     [[nodiscard]] InputCreator inputCreator() const override;
 
 private:
-    void showDialog(const QString& input = {});
+    void showYouTube(const QString& input = {});
+    YouTubeWidget* createWidget();
     void expandLinks(const TrackSelection& selection);
 
     std::shared_ptr<AudioLoader> m_audioLoader;
@@ -70,7 +73,9 @@ private:
     SettingsManager* m_settings{nullptr};
     PlaylistInteractor* m_playlistInteractor{nullptr};
     TrackSelectionController* m_trackSelection{nullptr};
-    QPointer<YouTubeDialog> m_dialog;
+    EditableLayout* m_editableLayout{nullptr};
+    YouTubeDownloader* m_downloader{nullptr};
+    QPointer<YouTubeWidget> m_window;
     std::stop_source m_stop;
 };
 } // namespace YouTube

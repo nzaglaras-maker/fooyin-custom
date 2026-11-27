@@ -31,6 +31,7 @@
 #include <QProcess>
 #include <QRegularExpression>
 #include <QStandardPaths>
+#include <QTimeZone>
 #include <QUrl>
 #include <QUrlQuery>
 
@@ -207,6 +208,22 @@ QString ytdlpExecutable()
     }
 
     return u"yt-dlp"_s;
+}
+
+QString audioDownloadDir(const Config& config)
+{
+    if(const QString dir = config.audioDir.trimmed(); !dir.isEmpty()) {
+        return QDir::fromNativeSeparators(dir);
+    }
+    return QStandardPaths::writableLocation(QStandardPaths::MusicLocation) + "/YouTube"_L1;
+}
+
+QString videoDownloadDir(const Config& config)
+{
+    if(const QString dir = config.videoDir.trimmed(); !dir.isEmpty()) {
+        return QDir::fromNativeSeparators(dir);
+    }
+    return QStandardPaths::writableLocation(QStandardPaths::MoviesLocation) + "/YouTube"_L1;
 }
 
 QString denoExecutable()
@@ -485,7 +502,17 @@ VideoInfo parseVideo(const QJsonObject& object)
             info.thumbnail = jsonString(thumbs.last().toObject(), "url");
         }
     }
+    if(info.uploadDate.isEmpty()) {
+        // Some listings only give a timestamp
+        const qint64 timestamp = object.value("timestamp"_L1).toInteger(object.value("release_timestamp"_L1).toInteger());
+        if(timestamp > 0) {
+            info.uploadDate = QDateTime::fromSecsSinceEpoch(timestamp, QTimeZone::UTC).toString(u"yyyyMMdd"_s);
+        }
+    }
     info.durationMs = static_cast<uint64_t>(std::max(0.0, object.value("duration"_L1).toDouble()) * 1000.0);
+    if(const QJsonValue views = object.value("view_count"_L1); views.isDouble()) {
+        info.viewCount = static_cast<qint64>(views.toDouble());
+    }
     info.isLive     = object.value("is_live"_L1).toBool() || jsonString(object, "live_status") == "is_live"_L1;
 
     // With a single selected format the stream details are at the top level

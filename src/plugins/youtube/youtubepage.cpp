@@ -50,6 +50,10 @@ void loadConfig(SettingsManager* settings)
     cfg.loginBrowser     = settings->fileValue(LoginBrowserSetting, QString{}).toString();
     cfg.loginProfile     = settings->fileValue(LoginProfileSetting, QString{}).toString();
     cfg.cookiesFile      = settings->fileValue(CookiesFileSetting, QString{}).toString();
+    cfg.audioDir         = settings->fileValue(AudioDirSetting, QString{}).toString();
+    cfg.videoDir         = settings->fileValue(VideoDirSetting, QString{}).toString();
+    cfg.audioFormat  = settings->fileValue(AudioFormatSetting, QString::fromLatin1(DefaultAudioFormat)).toString();
+    cfg.videoQuality = settings->fileValue(VideoQualitySetting, QString::fromLatin1(DefaultVideoQuality)).toString();
     setConfig(cfg);
 }
 
@@ -82,6 +86,10 @@ private:
     QLineEdit* m_extraArgs;
     QSpinBox* m_searchResults;
     QCheckBox* m_splitTitle;
+    QLineEdit* m_audioDir;
+    QLineEdit* m_videoDir;
+    QComboBox* m_audioFormat;
+    QComboBox* m_videoQuality;
 };
 
 YouTubePageWidget::YouTubePageWidget(SettingsManager* settings)
@@ -97,6 +105,10 @@ YouTubePageWidget::YouTubePageWidget(SettingsManager* settings)
     , m_extraArgs{new QLineEdit(this)}
     , m_searchResults{new QSpinBox(this)}
     , m_splitTitle{new QCheckBox(tr("Split \"Artist - Title\" video titles into artist and title"), this)}
+    , m_audioDir{new QLineEdit(this)}
+    , m_videoDir{new QLineEdit(this)}
+    , m_audioFormat{new QComboBox(this)}
+    , m_videoQuality{new QComboBox(this)}
 {
     auto* ytdlpGroup  = new QGroupBox(tr("yt-dlp"), this);
     auto* ytdlpLayout = new QGridLayout(ytdlpGroup);
@@ -185,8 +197,58 @@ YouTubePageWidget::YouTubePageWidget(SettingsManager* settings)
     });
     QObject::connect(m_testLogin, &QPushButton::clicked, this, &YouTubePageWidget::testLogin);
 
+    // Downloads
+    auto* downloadGroup  = new QGroupBox(tr("Downloads"), this);
+    auto* downloadLayout = new QGridLayout(downloadGroup);
+
+    const Config defaults;
+    m_audioDir->setPlaceholderText(QDir::toNativeSeparators(audioDownloadDir(defaults)));
+    m_videoDir->setPlaceholderText(QDir::toNativeSeparators(videoDownloadDir(defaults)));
+
+    m_audioFormat->addItem(tr("MP3 (best quality)"), u"mp3"_s);
+    m_audioFormat->addItem(tr("M4A / AAC"), u"m4a"_s);
+    m_audioFormat->addItem(tr("Opus"), u"opus"_s);
+    m_audioFormat->addItem(tr("FLAC (lossless container, not better quality)"), u"flac"_s);
+    m_audioFormat->addItem(tr("Original (no conversion)"), u"best"_s);
+
+    m_videoQuality->addItem(tr("Best available"), u"best"_s);
+    for(const int height : {2160, 1440, 1080, 720, 480, 360}) {
+        m_videoQuality->addItem(tr("Up to %1p").arg(height), QString::number(height));
+    }
+
+    const auto addFolderRow = [this, downloadLayout](int row, const QString& label, QLineEdit* edit) {
+        auto* browseDir = new QPushButton(tr("Browse…"), this);
+        auto* dirRow    = new QHBoxLayout();
+        dirRow->addWidget(edit, 1);
+        dirRow->addWidget(browseDir);
+        downloadLayout->addWidget(new QLabel(label + u":"_s, this), row, 0);
+        downloadLayout->addLayout(dirRow, row, 1);
+        QObject::connect(browseDir, &QPushButton::clicked, this, [this, edit]() {
+            const QString start = edit->text().isEmpty() ? edit->placeholderText() : edit->text();
+            const QString dir   = QFileDialog::getExistingDirectory(this, tr("Select folder"), start);
+            if(!dir.isEmpty()) {
+                edit->setText(QDir::toNativeSeparators(dir));
+            }
+        });
+    };
+
+    int downloadRow{0};
+    addFolderRow(downloadRow++, tr("Audio folder"), m_audioDir);
+    downloadLayout->addWidget(new QLabel(tr("Audio format") + u":"_s, this), downloadRow, 0);
+    downloadLayout->addWidget(m_audioFormat, downloadRow++, 1, Qt::AlignLeft);
+    addFolderRow(downloadRow++, tr("Video folder"), m_videoDir);
+    downloadLayout->addWidget(new QLabel(tr("Video quality") + u":"_s, this), downloadRow, 0);
+    downloadLayout->addWidget(m_videoQuality, downloadRow++, 1, Qt::AlignLeft);
+    auto* downloadHelp = new QLabel(tr("Videos are saved as MP4. Converting and merging use FFmpeg, which yt-dlp "
+                                       "looks for next to itself or on PATH."),
+                                    this);
+    downloadHelp->setWordWrap(true);
+    downloadLayout->addWidget(downloadHelp, downloadRow++, 0, 1, 2);
+    downloadLayout->setColumnStretch(1, 1);
+
     auto* info = new QLabel(
-        tr("Open the search window from File → YouTube… (or the playlist context menu). Videos are stored as "
+        tr("Add the YouTube tab to your layout in layout editing mode (Internet → YouTube), or open it from "
+           "File → YouTube…. Videos are stored as "
            "foo_youtube links (fy+https://www.youtube.com/watch?v=…), and the audio stream is looked up with yt-dlp "
            "each time a track starts, since YouTube stream links expire.\n"
            "If playback stops working, update yt-dlp (yt-dlp -U)."),
@@ -197,6 +259,7 @@ YouTubePageWidget::YouTubePageWidget(SettingsManager* settings)
     layout->addWidget(ytdlpGroup);
     layout->addWidget(loginGroup);
     layout->addWidget(resultsGroup);
+    layout->addWidget(downloadGroup);
     layout->addWidget(info);
     layout->addStretch();
 
@@ -318,6 +381,15 @@ void YouTubePageWidget::load()
     m_searchResults->setValue(m_settings->fileValue(SearchResultsSetting, DefaultSearchResults).toInt());
     m_splitTitle->setChecked(m_settings->fileValue(SplitTitleSetting, true).toBool());
     m_testResult->setText(tr("Using: %1").arg(QDir::toNativeSeparators(ytdlpExecutable())));
+
+    m_audioDir->setText(QDir::toNativeSeparators(m_settings->fileValue(AudioDirSetting, QString{}).toString()));
+    m_videoDir->setText(QDir::toNativeSeparators(m_settings->fileValue(VideoDirSetting, QString{}).toString()));
+    const QString audioFormat
+        = m_settings->fileValue(AudioFormatSetting, QString::fromLatin1(DefaultAudioFormat)).toString();
+    m_audioFormat->setCurrentIndex(std::max(0, m_audioFormat->findData(audioFormat)));
+    const QString videoQuality
+        = m_settings->fileValue(VideoQualitySetting, QString::fromLatin1(DefaultVideoQuality)).toString();
+    m_videoQuality->setCurrentIndex(std::max(0, m_videoQuality->findData(videoQuality)));
 }
 
 void YouTubePageWidget::apply()
@@ -331,6 +403,10 @@ void YouTubePageWidget::apply()
     m_settings->fileSet(LoginBrowserSetting, m_browser->currentData().toString());
     m_settings->fileSet(LoginProfileSetting, m_profile->text().trimmed());
     m_settings->fileSet(CookiesFileSetting, m_cookiesFile->text().trimmed());
+    m_settings->fileSet(AudioDirSetting, m_audioDir->text().trimmed());
+    m_settings->fileSet(VideoDirSetting, m_videoDir->text().trimmed());
+    m_settings->fileSet(AudioFormatSetting, m_audioFormat->currentData().toString());
+    m_settings->fileSet(VideoQualitySetting, m_videoQuality->currentData().toString());
     loadConfig(m_settings);
 }
 
@@ -344,6 +420,10 @@ void YouTubePageWidget::reset()
     m_settings->fileRemove(LoginBrowserSetting);
     m_settings->fileRemove(LoginProfileSetting);
     m_settings->fileRemove(CookiesFileSetting);
+    m_settings->fileRemove(AudioDirSetting);
+    m_settings->fileRemove(VideoDirSetting);
+    m_settings->fileRemove(AudioFormatSetting);
+    m_settings->fileRemove(VideoQualitySetting);
     loadConfig(m_settings);
 }
 

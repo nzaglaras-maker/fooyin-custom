@@ -19,14 +19,17 @@
 
 #include "youtubeplugin.h"
 
-#include "youtubedialog.h"
+#include "youtubedownloader.h"
 #include "youtubeinput.h"
 #include "youtubepage.h"
+#include "youtubewidget.h"
 
 #include <core/playlist/playlist.h>
 #include <core/playlist/playlisthandler.h>
 #include <core/plugins/coreplugincontext.h>
 #include <gui/guiconstants.h>
+#include <gui/layout/editablelayout.h>
+#include <gui/widgetprovider.h>
 #include <gui/playlist/playlistinteractor.h>
 #include <gui/plugins/guiplugincontext.h>
 #include <gui/trackselectioncontroller.h>
@@ -42,6 +45,7 @@
 #include <QMainWindow>
 #include <QMenu>
 #include <QSet>
+#include <QTabWidget>
 #include <QtConcurrentRun>
 
 Q_DECLARE_LOGGING_CATEGORY(YOUTUBE)
@@ -71,18 +75,24 @@ void YouTubePlugin::initialise(const GuiPluginContext& context)
 {
     m_playlistInteractor = context.playlistInteractor;
     m_trackSelection     = context.trackSelection;
+    m_editableLayout     = context.editableLayout;
+    m_downloader         = new YouTubeDownloader(this);
 
     new YouTubePage(m_settings, this);
+
+    // Add it to the layout (e.g. as a tab) in layout editing mode: Internet → YouTube
+    context.widgetProvider->registerWidget(u"YouTube"_s, [this]() { return createWidget(); }, tr("YouTube"));
+    context.widgetProvider->setSubMenus(u"YouTube"_s, {tr("Internet")});
 
     auto* actionManager = context.actionManager;
     auto* fileMenu      = actionManager->actionContainer(Constants::Menus::File);
 
-    auto* showDialog = new QAction(tr("&YouTube…"), this);
-    showDialog->setStatusTip(tr("Search YouTube, or open a YouTube video, playlist or channel link"));
-    auto* showDialogCmd = actionManager->registerAction(showDialog, "YouTube.ShowDialog");
-    showDialogCmd->setCategories({tr("File")});
-    fileMenu->addAction(showDialogCmd, Actions::Groups::One);
-    QObject::connect(showDialog, &QAction::triggered, this, [this]() { this->showDialog(); });
+    auto* showYouTube = new QAction(tr("&YouTube…"), this);
+    showYouTube->setStatusTip(tr("Search YouTube, or open a YouTube video, playlist or channel link"));
+    auto* showYouTubeCmd = actionManager->registerAction(showYouTube, "YouTube.ShowDialog");
+    showYouTubeCmd->setCategories({tr("File")});
+    fileMenu->addAction(showYouTubeCmd, Actions::Groups::One);
+    QObject::connect(showYouTube, &QAction::triggered, this, [this]() { this->showYouTube(); });
 
     auto* expandAction = new QAction(tr("Expand YouTube links"), this);
     expandAction->setStatusTip(
@@ -103,8 +113,11 @@ void YouTubePlugin::initialise(const GuiPluginContext& context)
 void YouTubePlugin::shutdown()
 {
     m_stop.request_stop();
-    if(m_dialog) {
-        m_dialog->close();
+    if(m_downloader) {
+        m_downloader->cancelAll();
+    }
+    if(m_window) {
+        m_window->close();
     }
 }
 
@@ -126,19 +139,46 @@ InputCreator YouTubePlugin::inputCreator() const
     return creator;
 }
 
-void YouTubePlugin::showDialog(const QString& input)
+YouTubeWidget* YouTubePlugin::createWidget()
 {
-    if(!m_dialog) {
-        m_dialog = new YouTubeDialog(m_playlistInteractor, m_trackSelection, Utils::getMainWindow());
-        m_dialog->setAttribute(Qt::WA_DeleteOnClose);
+    return new YouTubeWidget(m_playlistInteractor, m_trackSelection, m_downloader);
+}
+
+void YouTubePlugin::showYouTube(const QString& input)
+{
+    YouTubeWidget* widget{nullptr};
+
+    // Prefer the one in the layout: bring its tab to the front
+    if(m_editableLayout) {
+        const auto widgets = m_editableLayout->findWidgetsByType<YouTubeWidget>();
+        if(!widgets.empty()) {
+            widget = widgets.front();
+            for(QWidget* page = widget; page && page->parentWidget(); page = page->parentWidget()) {
+                if(auto* tabs = qobject_cast<QTabWidget*>(page->parentWidget()->parentWidget())) {
+                    if(const int index = tabs->indexOf(page); index >= 0) {
+                        tabs->setCurrentIndex(index);
+                    }
+                }
+            }
+        }
     }
+
+    // Otherwise use a separate window
+    if(!widget) {
+        if(!m_window) {
+            m_window = createWidget();
+        }
+        widget = m_window;
+        widget->showStandaloneWindow(tr("YouTube"), u"YouTube/Window"_s, QSize{860, 560});
+    }
+
     if(!input.isEmpty()) {
-        m_dialog->setInput(input);
-        m_dialog->runInput();
+        widget->setInput(input);
+        widget->runInput();
     }
-    m_dialog->show();
-    m_dialog->raise();
-    m_dialog->activateWindow();
+    widget->window()->raise();
+    widget->window()->activateWindow();
+    widget->focusSearch();
 }
 
 void YouTubePlugin::expandLinks(const TrackSelection& selection)

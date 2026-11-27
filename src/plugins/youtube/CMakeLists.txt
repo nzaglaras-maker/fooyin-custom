@@ -6,8 +6,8 @@ create_fooyin_plugin_internal(
         Fooyin::Gui
         Qt6::Concurrent
     SOURCES
-        youtubedialog.cpp
-        youtubedialog.h
+        youtubedownloader.cpp
+        youtubedownloader.h
         youtubeinput.cpp
         youtubeinput.h
         youtubepage.cpp
@@ -16,4 +16,6 @@ create_fooyin_plugin_internal(
         youtubeplugin.h
         youtubeutils.cpp
         youtubeutils.h
+        youtubewidget.cpp
+        youtubewidget.h
 )

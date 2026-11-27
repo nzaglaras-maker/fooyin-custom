@@ -43,6 +43,13 @@ constexpr auto SplitTitleSetting    = "YouTube/SplitArtistTitle";
 constexpr auto LoginBrowserSetting  = "YouTube/LoginBrowser";
 constexpr auto LoginProfileSetting  = "YouTube/LoginBrowserProfile";
 constexpr auto CookiesFileSetting   = "YouTube/CookiesFile";
+constexpr auto AudioDirSetting      = "YouTube/AudioDownloadDir";
+constexpr auto VideoDirSetting      = "YouTube/VideoDownloadDir";
+constexpr auto AudioFormatSetting   = "YouTube/AudioDownloadFormat";
+constexpr auto VideoQualitySetting  = "YouTube/VideoDownloadQuality";
+
+constexpr auto DefaultAudioFormat   = "mp3";
+constexpr auto DefaultVideoQuality  = "1080";
 
 constexpr auto DefaultFormat        = "bestaudio/best";
 constexpr int DefaultSearchResults  = 20;
@@ -63,7 +70,20 @@ struct Config
     QString loginProfile;
     //! Netscape cookies.txt file (--cookies); takes precedence over the browser
     QString cookiesFile;
+
+    //! Download folders (empty: Music/YouTube and Videos/YouTube)
+    QString audioDir;
+    QString videoDir;
+    //! mp3, m4a, opus, flac or "best" (keep the original audio)
+    QString audioFormat{QString::fromLatin1(DefaultAudioFormat)};
+    //! Maximum video height (e.g. "1080"), or "best"
+    QString videoQuality{QString::fromLatin1(DefaultVideoQuality)};
 };
+
+//! Folder downloaded audio is saved to
+[[nodiscard]] QString audioDownloadDir(const Config& config);
+//! Folder downloaded videos are saved to
+[[nodiscard]] QString videoDownloadDir(const Config& config);
 
 //! Browsers offered for the YouTube login: id (as stored) and display name
 [[nodiscard]] QList<std::pair<QString, QString>> loginBrowsers();
@@ -134,6 +154,7 @@ struct VideoInfo
     QString webpageUrl;
     QString thumbnail;
     uint64_t durationMs{0};
+    qint64 viewCount{-1};
     bool isLive{false};
 
     // Resolved audio stream
