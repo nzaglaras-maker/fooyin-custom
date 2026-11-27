@@ -60,6 +60,9 @@ void PlaylistColumnRegistry::loadDefaults()
     addDefaultItem({.id = 13, .name = tr("Front Cover"), .field = u"%frontcover%"_s, .sortField = {}, .writeField = {}, .isPixmap = true});
     addDefaultItem({.id = 14, .name = tr("Back Cover"), .field = u"%backcover%"_s, .sortField = {}, .writeField = {}, .isPixmap = true});
     addDefaultItem({.id = 15, .name = tr("Artist Picture"), .field = u"%artistpicture%"_s, .sortField = {}, .writeField = {}, .isPixmap = true});
+    // Filled in by the BPM & Key analyser plugin, or read from BPM / INITIALKEY file tags
+    addDefaultItem({.id = 23, .name = tr("BPM"), .field = u"%bpm%"_s, .sortField = u"$num(%bpm%,3)"_s, .writeField = {}});
+    addDefaultItem({.id = 24, .name = tr("Key"), .field = u"[%camelot%][ \"(\"%keyname%\")\"]"_s, .sortField = {}, .writeField = {}});
     // clang-format on
 }
 } // namespace Fooyin

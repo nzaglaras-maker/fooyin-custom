@@ -27,7 +27,12 @@
     "soundtouch",
     "soxr",
     "projectm",
-    "rubberband"
+    "rubberband",
+    {
+      "name": "aubio",
+      "default-features": false
+    },
+    "libkeyfinder"
   ],
   "features": {
     "fooyin-tests": {
