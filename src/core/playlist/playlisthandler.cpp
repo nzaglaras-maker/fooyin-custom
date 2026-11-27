@@ -582,6 +582,11 @@ void PlaylistHandlerPrivate::savePlaylists()
     PlaylistList playlistsToSave;
 
     for(const auto& playlist : m_playlists) {
+        // Temporary playlists (e.g. the one used to play a selection) have no database row; writing one
+        // fails and rolls back the whole save
+        if(playlist->isTemporary()) {
+            continue;
+        }
         if(playlist->modified() || playlist->tracksModified()) {
             playlistsToSave.emplace_back(playlist.get());
         }
