@@ -39,4 +39,6 @@ create_fooyin_plugin_internal(
 
 if(YOUTUBE_VIDEO)
     target_compile_definitions(youtube PRIVATE FOOYIN_YOUTUBE_VIDEO)
+    # The video follows the tempo DSPs through the DSP chain store, a core header outside the public include/ tree
+    target_include_directories(youtube PRIVATE ${PROJECT_SOURCE_DIR}/src)
 endif()
