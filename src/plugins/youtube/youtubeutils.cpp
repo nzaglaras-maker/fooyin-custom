@@ -19,6 +19,8 @@
 
 #include "youtubeutils.h"
 
+#include "youtubemusic.h"
+
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
@@ -441,20 +443,58 @@ QString ytdlpTarget(const Link& link)
             if(link.id.startsWith("RD"_L1) && link.id.size() == 13 && isValidVideoId(link.id.mid(2))) {
                 return u"https://www.youtube.com/watch?v=%1&list=%2"_s.arg(link.id.mid(2), link.id);
             }
+            // YouTube Music album ids; yt-dlp redirects these to the album's playlist
+            if(link.id.startsWith("MPREb"_L1)) {
+                return u"https://music.youtube.com/browse/"_s + link.id;
+            }
             return u"https://www.youtube.com/playlist?list="_s + link.id;
         case LinkType::Channel:
             if(!link.channelUrl.isEmpty()) {
                 return link.channelUrl + "/videos"_L1;
             }
             return u"https://www.youtube.com/channel/%1/videos"_s.arg(link.id);
-        case LinkType::Search: {
-            const int count = std::max(link.limit > 0 ? link.limit : config().searchResults, 1) + std::max(link.pos, 0);
-            return u"ytsearch%1:%2"_s.arg(count).arg(link.query);
-        }
+        case LinkType::Search:
+            // The results page (unlike "ytsearch:") supports YouTube's filters and includes view counts.
+            // Percent-encode by hand: a literal '+' would be read as a space.
+            return u"https://www.youtube.com/results?search_query=%1&sp=%2"_s.arg(
+                QString::fromLatin1(QUrl::toPercentEncoding(link.query)),
+                QString::fromLatin1(QUrl::toPercentEncoding(searchFilterParam(link.filters, link.searchType))));
+        case LinkType::Artist:
+            return u"https://music.youtube.com/channel/"_s + link.id;
         case LinkType::None:
             break;
     }
     return {};
+}
+
+QString searchFilterParam(const SearchFilters& filters, SearchType type)
+{
+    // A small protobuf message: field 1 = sort order, field 2 = filters (1 upload date, 2 type, 3 duration).
+    // Upload date and duration only apply to videos.
+    const bool videos = type == SearchType::Videos || isMusicSearch(type);
+    char typeValue{0x01}; // video
+    if(type == SearchType::Channels) {
+        typeValue = 0x02;
+    }
+    else if(type == SearchType::Playlists) {
+        typeValue = 0x03;
+    }
+
+    QByteArray inner;
+    if(videos && filters.uploadDate > 0) {
+        inner.append(char{0x08}).append(static_cast<char>(filters.uploadDate));
+    }
+    inner.append(char{0x10}).append(typeValue);
+    if(videos && filters.duration > 0) {
+        inner.append(char{0x18}).append(static_cast<char>(filters.duration));
+    }
+
+    QByteArray message;
+    if(filters.sort > 0) {
+        message.append(char{0x08}).append(static_cast<char>(filters.sort));
+    }
+    message.append(char{0x12}).append(static_cast<char>(inner.size())).append(inner);
+    return QString::fromLatin1(message.toBase64());
 }
 
 QString describeLink(const Link& link)
@@ -469,6 +509,8 @@ QString describeLink(const Link& link)
                 .arg(link.id.isEmpty() ? link.channelUrl : link.id);
         case LinkType::Search:
             return QCoreApplication::translate("YouTube", "YouTube search: %1").arg(link.query);
+        case LinkType::Artist:
+            return QCoreApplication::translate("YouTube", "YouTube Music artist %1").arg(link.id);
         case LinkType::None:
             break;
     }
@@ -484,7 +526,8 @@ VideoInfo parseVideo(const QJsonObject& object)
     if(info.channel.isEmpty()) {
         info.channel = jsonString(object, "uploader");
     }
-    info.artist = jsonString(object, "artist");
+    info.channelId = jsonString(object, "channel_id");
+    info.artist    = jsonString(object, "artist");
     if(info.artist.isEmpty()) {
         info.artist = jsonString(object, "creator");
     }
@@ -513,6 +556,16 @@ VideoInfo parseVideo(const QJsonObject& object)
     if(const QJsonValue views = object.value("view_count"_L1); views.isDouble()) {
         info.viewCount = static_cast<qint64>(views.toDouble());
     }
+    if(const QJsonValue likes = object.value("like_count"_L1); likes.isDouble()) {
+        info.likeCount = static_cast<qint64>(likes.toDouble());
+    }
+    info.ageLimit = object.value("age_limit"_L1).toInt();
+    QStringList categories;
+    for(const auto& category : object.value("categories"_L1).toArray()) {
+        categories.push_back(category.toString());
+    }
+    info.categories  = categories.join(", "_L1);
+    info.description = jsonString(object, "description");
     info.isLive     = object.value("is_live"_L1).toBool() || jsonString(object, "live_status") == "is_live"_L1;
 
     // With a single selected format the stream details are at the top level
@@ -561,7 +614,24 @@ std::vector<VideoInfo> parseEntries(const QJsonObject& object)
         VideoInfo info = parseVideo(entry);
         info.streamUrl.clear(); // flat entries carry the page url, not a stream
         if(!isValidVideoId(info.id)) {
-            const Link link = parseLink(jsonString(entry, "url"));
+            const QString url = jsonString(entry, "url");
+            const Link link   = parseLink(url);
+            if(link.type == LinkType::Playlist || (link.type == LinkType::Channel && !link.id.isEmpty())) {
+                // Playlist and channel search results: rows that open to show their videos
+                info.kind       = link.type == LinkType::Playlist ? ItemKind::Playlist : ItemKind::Channel;
+                info.id         = link.id;
+                info.webpageUrl = url;
+                if(info.kind == ItemKind::Channel) {
+                    info.channelId = link.id;
+                    if(const QJsonValue followers = entry.value("channel_follower_count"_L1); followers.isDouble()) {
+                        info.viewCount = static_cast<qint64>(followers.toDouble());
+                    }
+                }
+                if(!info.title.isEmpty()) {
+                    videos.push_back(info);
+                }
+                continue;
+            }
             if(link.type != LinkType::Video) {
                 continue;
             }
@@ -672,8 +742,13 @@ QStringList listArgs(const Link& link)
 {
     QStringList args = baseArgs();
     args << u"--flat-playlist"_s << u"-J"_s;
-    if(link.type == LinkType::Search && link.pos > 0) {
-        args << u"--playlist-start"_s << QString::number(link.pos + 1);
+    if(link.type == LinkType::Search) {
+        const int count = std::max(link.limit > 0 ? link.limit : config().searchResults, 1);
+        const int pos   = std::max(link.pos, 0);
+        if(pos > 0) {
+            args << u"--playlist-start"_s << QString::number(pos + 1);
+        }
+        args << u"--playlist-end"_s << QString::number(pos + count);
     }
     args << u"--"_s << ytdlpTarget(link);
     return args;
@@ -790,8 +865,20 @@ ListResult listVideos(const Link& link, const std::stop_token& token)
         return list;
     }
 
+    if(link.type == LinkType::Search && isMusicSearch(link.searchType)) {
+        return musicSearch(link, token);
+    }
+    if(link.type == LinkType::Artist) {
+        return musicArtist(link.id, token);
+    }
+
     const RunResult result = runYtdlp(listArgs(link), ListTimeoutMs, token);
     if(!result.ok) {
+        // YouTube Music artist channels ("Artist - Topic") have no videos tab: show the artist page instead
+        if(link.type == LinkType::Channel && !link.id.isEmpty()
+           && result.error.contains("does not have a videos tab"_L1, Qt::CaseInsensitive)) {
+            return musicArtist(link.id, token);
+        }
         list.error = result.error;
         return list;
     }
@@ -821,6 +908,21 @@ ListResult listVideos(const Link& link, const std::stop_token& token)
     if(list.title.endsWith(" - Videos"_L1)) {
         list.title.chop(9);
     }
+    // YouTube Music albums are playlists titled "Album - Name": tag their tracks with the album and artist
+    for(const QLatin1String prefix : {"Album - "_L1, "EP - "_L1, "Single - "_L1}) {
+        if(link.type == LinkType::Playlist && list.title.startsWith(prefix)) {
+            list.title = list.title.mid(prefix.size());
+            for(VideoInfo& video : list.videos) {
+                if(video.album.isEmpty()) {
+                    video.album = list.title;
+                }
+                if(video.artist.isEmpty()) {
+                    video.artist = stripTopic(video.channel);
+                }
+            }
+            break;
+        }
+    }
 
     for(const VideoInfo& video : list.videos) {
         // Flat entries have metadata but no stream; keep any fuller entry already cached
@@ -830,6 +932,62 @@ ListResult listVideos(const Link& link, const std::stop_token& token)
     }
 
     return list;
+}
+
+Link linkForItem(const VideoInfo& item)
+{
+    switch(item.kind) {
+        case ItemKind::Playlist:
+        case ItemKind::Album:
+            return {.type = LinkType::Playlist, .id = item.id};
+        case ItemKind::Channel:
+            return {.type = LinkType::Channel, .id = item.id};
+        case ItemKind::Artist:
+            return {.type = LinkType::Artist, .id = item.id};
+        case ItemKind::Video:
+            break;
+    }
+    return {.type = LinkType::Video, .id = item.id};
+}
+
+std::vector<VideoInfo> fetchDetails(const QStringList& videoIds, const std::stop_token& token)
+{
+    std::vector<VideoInfo> videos;
+    if(videoIds.isEmpty() || token.stop_requested()) {
+        return videos;
+    }
+
+    QStringList args = baseArgs();
+    QString format   = config().format.trimmed();
+    if(format.isEmpty()) {
+        format = QString::fromLatin1(DefaultFormat);
+    }
+    // -j prints one JSON object per video; --ignore-errors skips videos that fail instead of stopping
+    args << u"--no-playlist"_s << u"--ignore-errors"_s << u"-f"_s << format << u"-j"_s << u"--"_s;
+    for(const QString& id : videoIds) {
+        args << watchUrl(id);
+    }
+
+    const RunResult result = runYtdlp(args, ResolveTimeoutMs * static_cast<int>(videoIds.size()), token);
+    if(!result.ok) {
+        qCWarning(YOUTUBE) << "Could not load details:" << result.error;
+        return videos;
+    }
+
+    for(const QByteArray& line : result.output.split('\n')) {
+        const QJsonDocument doc = QJsonDocument::fromJson(line.trimmed());
+        if(!doc.isObject()) {
+            continue;
+        }
+        VideoInfo info = parseVideo(doc.object());
+        if(!isValidVideoId(info.id)) {
+            continue;
+        }
+        info.detailsLoaded = true;
+        cacheVideo(info); // includes a fresh audio stream, so playing it starts straight away
+        videos.push_back(info);
+    }
+    return videos;
 }
 
 std::optional<VideoInfo> cachedVideo(const QString& videoId)

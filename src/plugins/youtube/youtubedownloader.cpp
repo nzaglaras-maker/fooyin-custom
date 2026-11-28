@@ -46,18 +46,19 @@ YouTubeDownloader::~YouTubeDownloader()
     cancelAll();
 }
 
-int YouTubeDownloader::download(const std::vector<VideoInfo>& videos, Kind kind)
+int YouTubeDownloader::download(const std::vector<VideoInfo>& videos, Kind kind, const QString& audioFormat)
 {
     const Config cfg     = config();
     const QString folder = kind == Kind::Audio ? audioDownloadDir(cfg) : videoDownloadDir(cfg);
+    const QString format = kind == Kind::Audio ? audioFormat.trimmed().toLower() : QString{};
 
     int queued{0};
     for(const VideoInfo& video : videos) {
         if(!isValidVideoId(video.id)) {
             continue;
         }
-        const bool alreadyQueued = std::ranges::any_of(m_jobs, [&video, kind](const Job& job) {
-            return job.videoId == video.id && job.kind == kind && isActive(job.state);
+        const bool alreadyQueued = std::ranges::any_of(m_jobs, [&video, kind, &format](const Job& job) {
+            return job.videoId == video.id && job.kind == kind && job.audioFormat == format && isActive(job.state);
         });
         if(alreadyQueued) {
             continue;
@@ -66,6 +67,7 @@ int YouTubeDownloader::download(const std::vector<VideoInfo>& videos, Kind kind)
         Job job;
         job.id      = m_nextId++;
         job.kind    = kind;
+        job.audioFormat = format;
         job.videoId = video.id;
         job.title   = video.title.isEmpty() ? video.id : video.title;
         job.folder  = folder;
@@ -199,7 +201,7 @@ QStringList YouTubeDownloader::argsFor(const Job& job) const
 
     if(job.kind == Kind::Audio) {
         args << u"-f"_s << u"bestaudio/best"_s << u"-x"_s;
-        const QString format = cfg.audioFormat.trimmed().toLower();
+        const QString format = job.audioFormat.isEmpty() ? cfg.audioFormat.trimmed().toLower() : job.audioFormat;
         if(!format.isEmpty() && format != "best"_L1) {
             args << u"--audio-format"_s << format;
         }

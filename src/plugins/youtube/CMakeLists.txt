@@ -5,11 +5,14 @@ create_fooyin_plugin_internal(
         Fooyin::Core
         Fooyin::Gui
         Qt6::Concurrent
+        Qt6::Network
     SOURCES
         youtubedownloader.cpp
         youtubedownloader.h
         youtubeinput.cpp
         youtubeinput.h
+        youtubemusic.cpp
+        youtubemusic.h
         youtubepage.cpp
         youtubepage.h
         youtubeplugin.cpp

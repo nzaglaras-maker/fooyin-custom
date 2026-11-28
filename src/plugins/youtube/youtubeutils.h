@@ -47,6 +47,7 @@ constexpr auto AudioDirSetting      = "YouTube/AudioDownloadDir";
 constexpr auto VideoDirSetting      = "YouTube/VideoDownloadDir";
 constexpr auto AudioFormatSetting   = "YouTube/AudioDownloadFormat";
 constexpr auto VideoQualitySetting  = "YouTube/VideoDownloadQuality";
+constexpr auto FetchDetailsSetting  = "YouTube/FetchDetails";
 
 constexpr auto DefaultAudioFormat   = "mp3";
 constexpr auto DefaultVideoQuality  = "1080";
@@ -55,6 +56,8 @@ constexpr auto DefaultFormat        = "bestaudio/best";
 constexpr int DefaultSearchResults  = 20;
 constexpr int ResolveTimeoutMs      = 60 * 1000;
 constexpr int ListTimeoutMs         = 3 * 60 * 1000;
+//! Videos per yt-dlp process when loading full details for results
+constexpr int DetailsBatchSize      = 5;
 
 //! Settings shared with decoder/reader worker threads
 struct Config
@@ -78,6 +81,8 @@ struct Config
     QString audioFormat{QString::fromLatin1(DefaultAudioFormat)};
     //! Maximum video height (e.g. "1080"), or "best"
     QString videoQuality{QString::fromLatin1(DefaultVideoQuality)};
+    //! Load full details (likes, upload date, audio quality...) for results in the background
+    bool fetchDetails{true};
 };
 
 //! Folder downloaded audio is saved to
@@ -109,7 +114,58 @@ enum class LinkType : uint8_t
     Playlist,
     Channel,
     Search,
+    //! A YouTube Music artist page (id: channel id)
+    Artist,
 };
+
+//! What a search looks for: YouTube videos, playlists or channels, or YouTube Music songs, albums, artists or playlists
+enum class SearchType : uint8_t
+{
+    Videos = 0,
+    Playlists,
+    Channels,
+    Songs,
+    Albums,
+    Artists,
+    MusicPlaylists,
+};
+
+//! True for the YouTube Music search types
+[[nodiscard]] constexpr bool isMusicSearch(SearchType type)
+{
+    return type == SearchType::Songs || type == SearchType::Albums || type == SearchType::Artists
+        || type == SearchType::MusicPlaylists;
+}
+
+//! What a result row is: a playable video, or something that opens to show more results
+enum class ItemKind : uint8_t
+{
+    Video = 0,
+    Playlist,
+    Channel,
+    Album,
+    Artist,
+};
+
+//! YouTube's own search filters (the values YouTube uses in its "sp" search parameter)
+struct SearchFilters
+{
+    //! 0 any time, 1 last hour, 2 today, 3 this week, 4 this month, 5 this year
+    int uploadDate{0};
+    //! 0 any, 1 under 4 minutes, 2 over 20 minutes, 3 4-20 minutes
+    int duration{0};
+    //! 0 relevance, 1 rating, 2 upload date, 3 view count
+    int sort{0};
+
+    //! Number of filters that differ from the defaults
+    [[nodiscard]] int activeCount() const
+    {
+        return (uploadDate != 0 ? 1 : 0) + (duration != 0 ? 1 : 0) + (sort != 0 ? 1 : 0);
+    }
+};
+
+//! The "sp" parameter for a YouTube search with @p filters, restricted to videos, playlists or channels
+[[nodiscard]] QString searchFilterParam(const SearchFilters& filters, SearchType type = SearchType::Videos);
 
 struct Link
 {
@@ -122,6 +178,11 @@ struct Link
     QString channelUrl;
     int limit{0};
     int pos{0};
+    //! Search filters (searches only)
+    SearchFilters filters;
+    SearchType searchType{SearchType::Videos};
+    //! YouTube Music: continuation token for the next page of results
+    QString continuation;
 
     [[nodiscard]] bool isValid() const
     {
@@ -144,9 +205,15 @@ struct Link
 
 struct VideoInfo
 {
+    //! Video id; playlist/album id for playlists and albums; channel id for channels and artists
     QString id;
+    ItemKind kind{ItemKind::Video};
     QString title;
     QString channel;
+    //! Channel (or YouTube Music artist) id, for "Open channel"
+    QString channelId;
+    //! YouTube Music album id (MPREb_...), for "Open album"
+    QString albumId;
     QString artist;
     QString track;
     QString album;
@@ -155,7 +222,13 @@ struct VideoInfo
     QString thumbnail;
     uint64_t durationMs{0};
     qint64 viewCount{-1};
+    qint64 likeCount{-1};
+    int ageLimit{0};
+    QString categories;
+    QString description;
     bool isLive{false};
+    //! True once full details were loaded (not just a search/playlist listing)
+    bool detailsLoaded{false};
 
     // Resolved audio stream
     QString streamUrl;
@@ -207,10 +280,21 @@ struct ListResult
     //! Playlist/channel title (or the search query)
     QString title;
     QString error;
+    //! YouTube Music: token for the next page (empty when there are no more results)
+    QString continuation;
 };
+
+//! The link that opens a playlist, album, channel or artist result
+[[nodiscard]] Link linkForItem(const VideoInfo& item);
 
 //! Lists the videos of a link (playlist, channel, search or single video) by running yt-dlp synchronously
 [[nodiscard]] ListResult listVideos(const Link& link, const std::stop_token& token = {});
+
+/*!
+ * Loads full details (and the audio stream, which is cached for playback) for @p videoIds with one yt-dlp run.
+ * Videos that fail (private, removed...) are left out.
+ */
+[[nodiscard]] std::vector<VideoInfo> fetchDetails(const QStringList& videoIds, const std::stop_token& token = {});
 
 //! Returns cached metadata (stream URL may be stale) without running yt-dlp
 [[nodiscard]] std::optional<VideoInfo> cachedVideo(const QString& videoId);

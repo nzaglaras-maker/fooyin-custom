@@ -45,8 +45,9 @@ void loadConfig(SettingsManager* settings)
     cfg.ytdlpPath        = settings->fileValue(YtdlpPathSetting, QString{}).toString();
     cfg.format           = settings->fileValue(FormatSetting, QString::fromLatin1(DefaultFormat)).toString();
     cfg.extraArgs        = settings->fileValue(ExtraArgsSetting, QString{}).toString();
-    cfg.searchResults    = std::clamp(settings->fileValue(SearchResultsSetting, DefaultSearchResults).toInt(), 1, 200);
+    cfg.searchResults    = std::clamp(settings->fileValue(SearchResultsSetting, DefaultSearchResults).toInt(), 1, 1000);
     cfg.splitArtistTitle = settings->fileValue(SplitTitleSetting, true).toBool();
+    cfg.fetchDetails     = settings->fileValue(FetchDetailsSetting, true).toBool();
     cfg.loginBrowser     = settings->fileValue(LoginBrowserSetting, QString{}).toString();
     cfg.loginProfile     = settings->fileValue(LoginProfileSetting, QString{}).toString();
     cfg.cookiesFile      = settings->fileValue(CookiesFileSetting, QString{}).toString();
@@ -86,6 +87,7 @@ private:
     QLineEdit* m_extraArgs;
     QSpinBox* m_searchResults;
     QCheckBox* m_splitTitle;
+    QCheckBox* m_fetchDetails;
     QLineEdit* m_audioDir;
     QLineEdit* m_videoDir;
     QComboBox* m_audioFormat;
@@ -105,6 +107,7 @@ YouTubePageWidget::YouTubePageWidget(SettingsManager* settings)
     , m_extraArgs{new QLineEdit(this)}
     , m_searchResults{new QSpinBox(this)}
     , m_splitTitle{new QCheckBox(tr("Split \"Artist - Title\" video titles into artist and title"), this)}
+    , m_fetchDetails{new QCheckBox(tr("Load full details for results (likes, upload date, audio quality…)"), this)}
     , m_audioDir{new QLineEdit(this)}
     , m_videoDir{new QLineEdit(this)}
     , m_audioFormat{new QComboBox(this)}
@@ -129,7 +132,7 @@ YouTubePageWidget::YouTubePageWidget(SettingsManager* settings)
                             "bestaudio[acodec=opus]"));
     m_extraArgs->setPlaceholderText(tr("e.g. --cookies-from-browser firefox"));
     m_extraArgs->setToolTip(tr("Extra command line arguments passed to every yt-dlp call"));
-    m_searchResults->setRange(1, 200);
+    m_searchResults->setRange(1, 1000);
 
     int row{0};
     ytdlpLayout->addWidget(new QLabel(tr("Executable") + u":"_s, this), row, 0);
@@ -146,6 +149,9 @@ YouTubePageWidget::YouTubePageWidget(SettingsManager* settings)
     resultsLayout->addWidget(new QLabel(tr("Search results per page") + u":"_s, this), 0, 0);
     resultsLayout->addWidget(m_searchResults, 0, 1);
     resultsLayout->addWidget(m_splitTitle, 1, 0, 1, 3);
+    m_fetchDetails->setToolTip(tr("Runs yt-dlp for each result in the background (about a second or two per video). "
+                                  "Playing a result afterwards also starts faster."));
+    resultsLayout->addWidget(m_fetchDetails, 2, 0, 1, 3);
     resultsLayout->setColumnStretch(2, 1);
 
     // YouTube account, for age-restricted videos
@@ -209,6 +215,7 @@ YouTubePageWidget::YouTubePageWidget(SettingsManager* settings)
     m_audioFormat->addItem(tr("M4A / AAC"), u"m4a"_s);
     m_audioFormat->addItem(tr("Opus"), u"opus"_s);
     m_audioFormat->addItem(tr("FLAC (lossless container, not better quality)"), u"flac"_s);
+    m_audioFormat->addItem(tr("WAV (uncompressed, large files)"), u"wav"_s);
     m_audioFormat->addItem(tr("Original (no conversion)"), u"best"_s);
 
     m_videoQuality->addItem(tr("Best available"), u"best"_s);
@@ -380,6 +387,7 @@ void YouTubePageWidget::load()
     m_extraArgs->setText(m_settings->fileValue(ExtraArgsSetting, QString{}).toString());
     m_searchResults->setValue(m_settings->fileValue(SearchResultsSetting, DefaultSearchResults).toInt());
     m_splitTitle->setChecked(m_settings->fileValue(SplitTitleSetting, true).toBool());
+    m_fetchDetails->setChecked(m_settings->fileValue(FetchDetailsSetting, true).toBool());
     m_testResult->setText(tr("Using: %1").arg(QDir::toNativeSeparators(ytdlpExecutable())));
 
     m_audioDir->setText(QDir::toNativeSeparators(m_settings->fileValue(AudioDirSetting, QString{}).toString()));
@@ -400,6 +408,7 @@ void YouTubePageWidget::apply()
     m_settings->fileSet(ExtraArgsSetting, m_extraArgs->text().trimmed());
     m_settings->fileSet(SearchResultsSetting, m_searchResults->value());
     m_settings->fileSet(SplitTitleSetting, m_splitTitle->isChecked());
+    m_settings->fileSet(FetchDetailsSetting, m_fetchDetails->isChecked());
     m_settings->fileSet(LoginBrowserSetting, m_browser->currentData().toString());
     m_settings->fileSet(LoginProfileSetting, m_profile->text().trimmed());
     m_settings->fileSet(CookiesFileSetting, m_cookiesFile->text().trimmed());
@@ -417,6 +426,7 @@ void YouTubePageWidget::reset()
     m_settings->fileRemove(ExtraArgsSetting);
     m_settings->fileRemove(SearchResultsSetting);
     m_settings->fileRemove(SplitTitleSetting);
+    m_settings->fileRemove(FetchDetailsSetting);
     m_settings->fileRemove(LoginBrowserSetting);
     m_settings->fileRemove(LoginProfileSetting);
     m_settings->fileRemove(CookiesFileSetting);

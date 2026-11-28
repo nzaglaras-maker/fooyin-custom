@@ -55,6 +55,8 @@ public:
     {
         int id{0};
         Kind kind{Kind::Audio};
+        //! Audio format for this download (mp3, wav, ...); empty uses the format from the settings
+        QString audioFormat;
         State state{State::Queued};
         QString videoId;
         QString title;
@@ -69,8 +71,9 @@ public:
     explicit YouTubeDownloader(QObject* parent = nullptr);
     ~YouTubeDownloader() override;
 
-    //! Queues downloads of @p videos; returns the number queued (videos already queued/running are skipped)
-    int download(const std::vector<VideoInfo>& videos, Kind kind);
+    //! Queues downloads of @p videos; returns the number queued (videos already queued/running are skipped).
+    //! @p audioFormat (mp3, wav, ...) overrides the audio format from the settings for audio downloads.
+    int download(const std::vector<VideoInfo>& videos, Kind kind, const QString& audioFormat = {});
     void cancel(int id);
     //! Removes finished, failed and cancelled downloads from the list
     void clearFinished();
