@@ -35,6 +35,8 @@
 #include <QMenu>
 #include <QStackedLayout>
 #include <QVBoxLayout>
+#include <QVideoFrame>
+#include <QVideoSink>
 #include <QVideoWidget>
 #include <QtConcurrentRun>
 
@@ -52,7 +54,10 @@ YouTubeVideoController::YouTubeVideoController(PlayerController* playerControlle
     : QObject{parent}
     , m_playerController{playerController}
     , m_player{new QMediaPlayer(this)}
+    , m_sink{new QVideoSink(this)}
 {
+    m_player->setVideoOutput(m_sink);
+    QObject::connect(m_sink, &QVideoSink::videoFrameChanged, this, &YouTubeVideoController::showFrame);
     // No audio output: the picture only, fooyin plays the sound
     QObject::connect(m_playerController, &PlayerController::currentTrackChanged, this,
                      &YouTubeVideoController::trackChanged);
@@ -150,6 +155,7 @@ void YouTubeVideoController::trackChanged(const Track& track)
     if(m_hasVideo) {
         m_hasVideo = false;
         Q_EMIT hasVideoChanged(false);
+        updateOutput();
     }
     if(m_window) {
         m_window->setWindowTitle(m_title.isEmpty() ? tr("YouTube Video") : m_title);
@@ -229,20 +235,21 @@ void YouTubeVideoController::syncPosition(uint64_t ms, bool force)
 
 void YouTubeVideoController::updateOutput()
 {
-    QVideoWidget* target{nullptr};
-    if(m_window) {
-        target = m_window->surface();
-    }
-    else {
-        for(auto it = m_surfaces.crbegin(); it != m_surfaces.crend(); ++it) {
-            if(*it) {
-                target = *it;
-                break;
-            }
+    // Clear the surfaces when there is no video, so no stale frame stays on screen; otherwise repeat the last frame
+    // for a panel that just became visible (e.g. while paused)
+    showFrame(m_hasVideo ? m_lastFrame : QVideoFrame{});
+}
+
+void YouTubeVideoController::showFrame(const QVideoFrame& frame)
+{
+    m_lastFrame = frame;
+    for(const auto& surface : std::as_const(m_surfaces)) {
+        if(surface && surface->isVisible()) {
+            surface->videoSink()->setVideoFrame(frame);
         }
     }
-    if(m_player->videoOutput() != target) {
-        m_player->setVideoOutput(target);
+    if(m_window && m_window->isVisible()) {
+        m_window->surface()->videoSink()->setVideoFrame(frame);
     }
 }
 

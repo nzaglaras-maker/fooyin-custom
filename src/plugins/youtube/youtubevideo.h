@@ -21,11 +21,13 @@
 #include <gui/fywidget.h>
 
 #include <QPointer>
+#include <QVideoFrame>
 #include <QWidget>
 
 #include <stop_token>
 
 class QMediaPlayer;
+class QVideoSink;
 class QStackedLayout;
 class QVideoWidget;
 
@@ -39,7 +41,7 @@ class YouTubeVideoWindow;
 
 /*!
  * Plays the video of the YouTube track that is playing, muted and kept in sync with fooyin's own audio.
- * The picture goes to the pop-up window when that is open, otherwise to the most recently shown video panel.
+ * Every video panel and the pop-up window show the picture at the same time.
  */
 class YouTubeVideoController : public QObject
 {
@@ -69,9 +71,13 @@ private:
     void syncState();
     void syncPosition(uint64_t ms, bool force);
     void updateOutput();
+    void showFrame(const QVideoFrame& frame);
 
     PlayerController* m_playerController;
     QMediaPlayer* m_player;
+    //! The player renders here; every panel and the pop-up get a copy of each frame
+    QVideoSink* m_sink;
+    QVideoFrame m_lastFrame;
     QList<QPointer<QVideoWidget>> m_surfaces;
     QPointer<YouTubeVideoWindow> m_window;
     QString m_videoId;
