@@ -232,6 +232,11 @@ int main(int argc, char** argv)
 
     configureOpenGLSurfaceFormat();
 
+    // projectM and the YouTube video panel embed native child windows. Without this, Qt also turns every sibling
+    // widget into a native window, and widgets in tab stacks next to them come back blank or black after switching
+    // tabs (most visible on macOS).
+    QCoreApplication::setAttribute(Qt::AA_DontCreateNativeWidgetSiblings);
+
     Q_INIT_RESOURCE(data);
     Q_INIT_RESOURCE(icons);
 

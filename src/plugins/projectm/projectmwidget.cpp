@@ -549,8 +549,20 @@ void ProjectMWidget::contextMenuEvent(QContextMenuEvent* event)
 void ProjectMWidget::showEvent(QShowEvent* event)
 {
     FyWidget::showEvent(event);
+    if(!m_fullScreenWindow && m_statusLabel->isHidden()) {
+        m_viewContainer->show();
+    }
     installSplitterEventFilters();
     QMetaObject::invokeMethod(this, &ProjectMWidget::updateSnapshot, Qt::QueuedConnection);
+}
+
+void ProjectMWidget::hideEvent(QHideEvent* event)
+{
+    // The native GL window does not always follow its hidden tab on macOS and can cover the tab shown instead
+    if(!m_fullScreenWindow) {
+        m_viewContainer->hide();
+    }
+    FyWidget::hideEvent(event);
 }
 
 void ProjectMWidget::openConfigDialog()
