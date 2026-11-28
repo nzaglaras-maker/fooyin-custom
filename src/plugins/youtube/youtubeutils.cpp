@@ -764,6 +764,10 @@ QStringList listArgs(const Link& link)
         }
         args << u"--playlist-end"_s << QString::number(pos + count);
     }
+    else if(link.type == LinkType::Channel) {
+        // Listing a whole channel pages through every upload (minutes for big channels); show the newest ones
+        args << u"--playlist-end"_s << QString::number(ChannelVideoLimit);
+    }
     args << u"--"_s << ytdlpTarget(link);
     return args;
 }

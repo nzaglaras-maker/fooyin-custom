@@ -24,6 +24,7 @@
 #include "youtubepage.h"
 #include "youtubewidget.h"
 
+#include <core/player/playercontroller.h>
 #include <core/playlist/playlist.h>
 #include <core/playlist/playlisthandler.h>
 #include <core/plugins/coreplugincontext.h>
@@ -40,12 +41,14 @@
 #include <utils/utils.h>
 
 #include <QAction>
+#include <QDateTime>
 #include <QFutureWatcher>
 #include <QLoggingCategory>
 #include <QMainWindow>
 #include <QMenu>
 #include <QSet>
 #include <QTabWidget>
+#include <QTimer>
 #include <QtConcurrentRun>
 
 Q_DECLARE_LOGGING_CATEGORY(YOUTUBE)
@@ -66,8 +69,17 @@ void YouTubePlugin::initialise(const CorePluginContext& context)
     m_audioLoader     = context.audioLoader;
     m_playlistHandler = context.playlistHandler;
     m_settings        = context.settingsManager;
+    m_playerController = context.playerController;
 
     loadConfig(m_settings);
+
+    // Look up the next YouTube track's stream while the current track plays, so it starts without a wait
+    if(m_playerController) {
+        QObject::connect(m_playerController, &PlayerController::currentTrackChanged, this,
+                         [this]() { QTimer::singleShot(1500, this, &YouTubePlugin::prefetchUpcoming); });
+        QObject::connect(m_playerController, &PlayerController::upcomingTrackChanged, this,
+                         [this]() { QTimer::singleShot(0, this, &YouTubePlugin::prefetchUpcoming); });
+    }
     qCInfo(YOUTUBE) << "Using yt-dlp:" << ytdlpExecutable();
 }
 
@@ -108,6 +120,42 @@ void YouTubePlugin::initialise(const GuiPluginContext& context)
             QObject::connect(action, &QAction::triggered, this, [this, selection]() { expandLinks(selection); });
             menu->addAction(action);
         });
+}
+
+void YouTubePlugin::prefetchUpcoming()
+{
+    if(!m_playerController || m_stop.stop_requested()) {
+        return;
+    }
+
+    const Track upcoming = m_playerController->upcomingTrack();
+    if(!upcoming.isValid()) {
+        return;
+    }
+
+    const Link link = parseLink(upcoming.filepath());
+    if(link.type != LinkType::Video || link.id.isEmpty() || m_prefetching.contains(link.id)) {
+        return;
+    }
+
+    // Already resolved recently (resolveVideo reuses a cached stream that is still fresh)
+    if(const auto cached = cachedVideo(link.id); cached && !cached->streamUrl.isEmpty()
+       && (cached->isLive || cached->expiresAtMs - QDateTime::currentMSecsSinceEpoch() > 30LL * 60 * 1000)) {
+        return;
+    }
+
+    m_prefetching.insert(link.id);
+    qCDebug(YOUTUBE) << "Prefetching upcoming track" << link.id;
+
+    auto* watcher = new QFutureWatcher<void>(this);
+    QObject::connect(watcher, &QFutureWatcher<void>::finished, this, [this, watcher, id = link.id]() {
+        m_prefetching.remove(id);
+        watcher->deleteLater();
+    });
+    watcher->setFuture(QtConcurrent::run([id = link.id, token = m_stop.get_token()]() {
+        QString error;
+        (void)resolveVideo(id, false, token, &error);
+    }));
 }
 
 void YouTubePlugin::shutdown()

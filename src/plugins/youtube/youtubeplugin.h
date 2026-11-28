@@ -28,6 +28,7 @@
 #include <utils/id.h>
 
 #include <QPointer>
+#include <QSet>
 
 #include <map>
 #include <stop_token>
@@ -35,6 +36,7 @@
 namespace Fooyin {
 class AudioLoader;
 class EditableLayout;
+class PlayerController;
 class PlaylistHandler;
 class PlaylistInteractor;
 class SettingsManager;
@@ -67,9 +69,12 @@ private:
     void showYouTube(const QString& input = {});
     YouTubeWidget* createWidget();
     void expandLinks(const TrackSelection& selection);
+    void prefetchUpcoming();
 
     std::shared_ptr<AudioLoader> m_audioLoader;
     PlaylistHandler* m_playlistHandler{nullptr};
+    PlayerController* m_playerController{nullptr};
+    QSet<QString> m_prefetching;
     SettingsManager* m_settings{nullptr};
     PlaylistInteractor* m_playlistInteractor{nullptr};
     TrackSelectionController* m_trackSelection{nullptr};

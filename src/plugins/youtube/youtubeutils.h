@@ -58,6 +58,8 @@ constexpr int ResolveTimeoutMs      = 60 * 1000;
 constexpr int ListTimeoutMs         = 3 * 60 * 1000;
 //! Videos per yt-dlp process when loading full details for results
 constexpr int DetailsBatchSize      = 5;
+//! Newest videos listed when a channel is opened
+constexpr int ChannelVideoLimit     = 300;
 
 //! Settings shared with decoder/reader worker threads
 struct Config
