@@ -48,6 +48,8 @@ constexpr auto VideoDirSetting      = "YouTube/VideoDownloadDir";
 constexpr auto AudioFormatSetting   = "YouTube/AudioDownloadFormat";
 constexpr auto VideoQualitySetting  = "YouTube/VideoDownloadQuality";
 constexpr auto FetchDetailsSetting  = "YouTube/FetchDetails";
+constexpr auto VideoStreamQualitySetting = "YouTube/VideoStreamQuality";
+constexpr auto DefaultVideoStreamQuality = "720";
 
 constexpr auto DefaultAudioFormat   = "mp3";
 constexpr auto DefaultVideoQuality  = "1080";
@@ -85,6 +87,8 @@ struct Config
     QString videoQuality{QString::fromLatin1(DefaultVideoQuality)};
     //! Load full details (likes, upload date, audio quality...) for results in the background
     bool fetchDetails{true};
+    //! Maximum height of the video shown while a YouTube track plays (e.g. "720"), or "best"
+    QString videoStreamQuality{QString::fromLatin1(DefaultVideoStreamQuality)};
 };
 
 //! Folder downloaded audio is saved to
@@ -118,6 +122,8 @@ enum class LinkType : uint8_t
     Search,
     //! A YouTube Music artist page (id: channel id)
     Artist,
+    //! A personal feed (id: ":ytrec" home, ":ytsubs" subscriptions, ":ythis" history); needs the YouTube login
+    Feed,
 };
 
 //! What a search looks for: YouTube videos, playlists or channels, or YouTube Music songs, albums, artists or playlists
@@ -297,6 +303,15 @@ struct ListResult
  * Videos that fail (private, removed...) are left out.
  */
 [[nodiscard]] std::vector<VideoInfo> fetchDetails(const QStringList& videoIds, const std::stop_token& token = {});
+
+/*!
+ * Looks up a (video-only where possible) stream URL for showing a video, at most the configured
+ * video stream height. Cached while the URL is still valid. Empty on failure (@p error set).
+ */
+[[nodiscard]] QString resolveVideoStream(const QString& videoId, const std::stop_token& token, QString* error);
+
+//! True while YouTube is rate limiting or bot-checking us; background lookups pause until it passes
+[[nodiscard]] bool youtubeCoolingDown();
 
 //! Returns cached metadata (stream URL may be stale) without running yt-dlp
 [[nodiscard]] std::optional<VideoInfo> cachedVideo(const QString& videoId);

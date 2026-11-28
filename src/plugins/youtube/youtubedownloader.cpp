@@ -20,6 +20,7 @@
 #include "youtubedownloader.h"
 
 #include <QDir>
+#include <QRegularExpression>
 #include <QLoggingCategory>
 #include <QProcess>
 
@@ -48,8 +49,39 @@ YouTubeDownloader::~YouTubeDownloader()
 
 int YouTubeDownloader::download(const std::vector<VideoInfo>& videos, Kind kind, const QString& audioFormat)
 {
-    const Config cfg     = config();
-    const QString folder = kind == Kind::Audio ? audioDownloadDir(cfg) : videoDownloadDir(cfg);
+    const Config cfg = config();
+    return queue(videos, kind, kind == Kind::Audio ? audioDownloadDir(cfg) : videoDownloadDir(cfg), false,
+                 audioFormat);
+}
+
+QString YouTubeDownloader::folderFor(Kind kind, const QString& folderName)
+{
+    const Config cfg = config();
+    const QString base = kind == Kind::Audio ? audioDownloadDir(cfg) : videoDownloadDir(cfg);
+
+    // Characters that are not allowed in folder names on Windows or macOS
+    static const QRegularExpression invalid{uR"([\\/:*?"<>|\x00-\x1f])"_s};
+    QString name = folderName;
+    name.replace(invalid, u"_"_s);
+    name = name.trimmed();
+    while(name.endsWith(u'.')) {
+        name.chop(1);
+    }
+    if(name.isEmpty()) {
+        name = u"YouTube"_s;
+    }
+    return QDir{base}.filePath(name.left(150));
+}
+
+int YouTubeDownloader::downloadToFolder(const std::vector<VideoInfo>& videos, Kind kind, const QString& folderName,
+                                        const QString& audioFormat)
+{
+    return queue(videos, kind, folderFor(kind, folderName), true, audioFormat);
+}
+
+int YouTubeDownloader::queue(const std::vector<VideoInfo>& videos, Kind kind, const QString& folder, bool plainName,
+                             const QString& audioFormat)
+{
     const QString format = kind == Kind::Audio ? audioFormat.trimmed().toLower() : QString{};
 
     int queued{0};
@@ -71,6 +103,7 @@ int YouTubeDownloader::download(const std::vector<VideoInfo>& videos, Kind kind,
         job.videoId = video.id;
         job.title   = video.title.isEmpty() ? video.id : video.title;
         job.folder  = folder;
+        job.plainName = plainName;
         m_jobs.push_back(job);
         ++queued;
         Q_EMIT jobAdded(job.id);
@@ -97,6 +130,43 @@ void YouTubeDownloader::cancel(int id)
         }
         m_running.erase(it);
     }
+    Q_EMIT jobChanged(id);
+    startNext();
+}
+
+void YouTubeDownloader::pause(int id)
+{
+    Job* job = findJob(id);
+    if(!job || (job->state != State::Queued && job->state != State::Running)) {
+        return;
+    }
+
+    job->state = State::Paused;
+    job->speed.clear();
+    job->eta.clear();
+    if(const auto it = std::ranges::find(m_running, id, &Running::id); it != m_running.end()) {
+        if(it->process) {
+            it->process->disconnect(this);
+            it->process->terminate();
+            if(!it->process->waitForFinished(3000)) {
+                it->process->kill();
+                it->process->waitForFinished(3000);
+            }
+            it->process->deleteLater();
+        }
+        m_running.erase(it);
+    }
+    Q_EMIT jobChanged(id);
+    startNext();
+}
+
+void YouTubeDownloader::resume(int id)
+{
+    Job* job = findJob(id);
+    if(!job || job->state != State::Paused) {
+        return;
+    }
+    job->state = State::Queued;
     Q_EMIT jobChanged(id);
     startNext();
 }
@@ -159,13 +229,15 @@ QString YouTubeDownloader::stateText(const Job& job)
             return tr("Failed: %1").arg(job.error);
         case State::Cancelled:
             return tr("Cancelled");
+        case State::Paused:
+            return tr("Paused (%1%)").arg(job.percent, 0, 'f', 1);
     }
     return {};
 }
 
 bool YouTubeDownloader::isActive(State state)
 {
-    return state == State::Queued || state == State::Running || state == State::Processing;
+    return state == State::Queued || state == State::Running || state == State::Processing || state == State::Paused;
 }
 
 YouTubeDownloader::Job* YouTubeDownloader::findJob(int id)
@@ -197,7 +269,7 @@ QStringList YouTubeDownloader::argsFor(const Job& job) const
                 QLatin1String{ProgressMarker})
          << u"--print"_s << u"after_move:%1%(filepath)s"_s.arg(QLatin1String{FileMarker}) << u"--no-simulate"_s
          << u"--no-playlist"_s << u"--windows-filenames"_s << u"-P"_s << QDir::toNativeSeparators(job.folder)
-         << u"-o"_s << u"%(title).150B [%(id)s].%(ext)s"_s;
+         << u"-o"_s << (job.plainName ? u"%(title).150B.%(ext)s"_s : u"%(title).150B [%(id)s].%(ext)s"_s);
 
     if(job.kind == Kind::Audio) {
         args << u"-f"_s << u"bestaudio/best"_s << u"-x"_s;

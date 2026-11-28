@@ -35,6 +35,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
+#include <QMessageBox>
 #include <QProcess>
 #include <QPushButton>
 #include <QSplitter>
@@ -45,6 +46,10 @@
 #include <QUrl>
 #include <QVBoxLayout>
 #include <QtConcurrentRun>
+#include <QFutureWatcher>
+
+#include <algorithm>
+#include <iterator>
 
 using namespace Qt::StringLiterals;
 
@@ -134,6 +139,16 @@ void showInFolder(const QString& path)
 #endif
     const QFileInfo info{path};
     QDesktopServices::openUrl(QUrl::fromLocalFile(info.isDir() ? path : info.absolutePath()));
+}
+} // namespace
+
+namespace {
+//! Searches, channels and playlists load a page at a time; "More" loads the next page
+bool isPaged(const Fooyin::YouTube::Link& link)
+{
+    using Fooyin::YouTube::LinkType;
+    return link.type == LinkType::Search || link.type == LinkType::Channel || link.type == LinkType::Playlist
+        || link.type == LinkType::Feed;
 }
 } // namespace
 
@@ -274,7 +289,7 @@ YouTubeWidget::YouTubeWidget(PlaylistInteractor* playlistInteractor, TrackSelect
     m_addButton->setObjectName(u"YouTubeAddButton"_s);
     m_newPlaylistButton->setObjectName(u"YouTubeNewPlaylistButton"_s);
     m_moreButton->setObjectName(u"YouTubeMoreButton"_s);
-    m_moreButton->setToolTip(tr("Load more search results (as many as chosen next to this button)"));
+    m_moreButton->setToolTip(tr("Load more results (as many as chosen next to this button)"));
 
     auto* downloadMenu = new QMenu(m_downloadButton);
     addDownloadActions(downloadMenu);
@@ -290,8 +305,30 @@ YouTubeWidget::YouTubeWidget(PlaylistInteractor* playlistInteractor, TrackSelect
     m_downloadButton->setPopupMode(QToolButton::InstantPopup);
     m_downloadButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
 
+    // Personal feeds (need the YouTube login from Settings > Playback > YouTube)
+    auto* feedsButton = new QToolButton(this);
+    feedsButton->setObjectName(u"YouTubeFeedsButton"_s);
+    feedsButton->setText(tr("Feeds"));
+    feedsButton->setToolTip(tr("Your YouTube home page, subscriptions, history and liked videos (uses your YouTube "
+                               "login)"));
+    feedsButton->setPopupMode(QToolButton::InstantPopup);
+    feedsButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    auto* feedsMenu = new QMenu(feedsButton);
+    const auto addFeed = [this, feedsMenu](const QString& text, const Link& link) {
+        QObject::connect(feedsMenu->addAction(text), &QAction::triggered, this, [this, link, text]() {
+            m_input->clear();
+            openLink(link, text);
+        });
+    };
+    addFeed(tr("Home"), {.type = LinkType::Feed, .id = u":ytrec"_s});
+    addFeed(tr("Subscriptions"), {.type = LinkType::Feed, .id = u":ytsubs"_s});
+    addFeed(tr("History"), {.type = LinkType::Feed, .id = u":ythis"_s});
+    addFeed(tr("Liked videos"), {.type = LinkType::Playlist, .id = u"LL"_s});
+    feedsButton->setMenu(feedsMenu);
+
     auto* searchRow = new QHBoxLayout();
     searchRow->addWidget(m_backButton);
+    searchRow->addWidget(feedsButton);
     searchRow->addWidget(m_input, 1);
     searchRow->addWidget(m_searchButton);
 
@@ -340,12 +377,12 @@ YouTubeWidget::YouTubeWidget(PlaylistInteractor* playlistInteractor, TrackSelect
         updateButtons();
     });
     QObject::connect(m_moreButton, &QPushButton::clicked, this, [this]() {
-        if(m_link.type != LinkType::Search) {
+        if(!isPaged(m_link)) {
             return;
         }
         Link next  = m_link;
         next.limit = resultCount();
-        if(isMusicSearch(m_link.searchType)) {
+        if(m_link.type == LinkType::Search && isMusicSearch(m_link.searchType)) {
             if(m_continuation.isEmpty()) {
                 return;
             }
@@ -520,10 +557,17 @@ void YouTubeWidget::rerunSearch()
     }
 }
 
-void YouTubeWidget::openLink(const Link& link, const QString& title)
+void YouTubeWidget::openLink(const Link& linkToOpen, const QString& title)
 {
-    if(!link.isValid()) {
+    if(!linkToOpen.isValid()) {
         return;
+    }
+    Link link = linkToOpen;
+    if((link.type == LinkType::Channel || link.type == LinkType::Playlist || link.type == LinkType::Feed)
+       && link.limit <= 0) {
+        // Load channels and playlists a page at a time, like searches ("More" loads the next page)
+        link.limit = resultCount();
+        link.pos   = 0;
     }
     if(!m_opening) {
         m_history.push_back({.link         = m_link,
@@ -548,9 +592,10 @@ void YouTubeWidget::goBack()
     m_detailsStop.request_stop();
     m_detailsStop = {};
 
-    m_link         = page.link;
-    m_listTitle    = page.title;
-    m_continuation = page.continuation;
+    m_link          = page.link;
+    m_listTitle     = page.title;
+    m_continuation  = page.continuation;
+    m_moreAvailable = true;
     m_input->setText(page.input);
     m_results->clear();
     m_videos.clear();
@@ -659,6 +704,9 @@ void YouTubeWidget::listFinished()
         m_listTitle = result.title;
     }
     m_continuation = result.continuation;
+    // A channel or playlist page that came back short was the last one
+    m_moreAvailable = m_link.type == LinkType::Search || m_link.limit <= 0
+                   || std::cmp_greater_equal(result.videos.size(), m_link.limit);
     addRows(result.videos);
 }
 
@@ -1045,9 +1093,10 @@ void YouTubeWidget::updateButtons()
     const bool selected   = !m_results->selectedItems().isEmpty();
 
     const bool loading = m_watcher->isRunning();
-    m_moreButton->setVisible(m_link.type == LinkType::Search);
-    m_moreButton->setEnabled(hasResults && !loading
-                             && (!isMusicSearch(m_link.searchType) || !m_continuation.isEmpty()));
+    m_moreButton->setVisible(isPaged(m_link));
+    m_moreButton->setEnabled(
+        hasResults && !loading && m_moreAvailable
+        && (m_link.type != LinkType::Search || !isMusicSearch(m_link.searchType) || !m_continuation.isEmpty()));
     m_backButton->setVisible(!m_history.empty());
     m_backButton->setEnabled(!loading);
     m_playButton->setEnabled(hasResults);
@@ -1202,10 +1251,15 @@ void YouTubeWidget::downloadSelected(YouTubeDownloader::Kind kind, const QString
         return;
     }
 
-    const int queued     = m_downloader->download(videos, kind, audioFormat);
     const Config cfg     = config();
     const QString folder = QDir::toNativeSeparators(kind == YouTubeDownloader::Kind::Audio ? audioDownloadDir(cfg)
                                                                                            : videoDownloadDir(cfg));
+    if(!confirmDownload(videos, kind, audioFormat, folder)) {
+        m_status->setText(tr("Download cancelled."));
+        return;
+    }
+
+    const int queued = m_downloader->download(videos, kind, audioFormat);
     if(queued == 0) {
         m_status->setText(tr("Already downloading."));
         return;
@@ -1218,6 +1272,66 @@ void YouTubeWidget::downloadSelected(YouTubeDownloader::Kind kind, const QString
     m_status->setText(kind == YouTubeDownloader::Kind::Audio
                           ? tr("Downloading audio of %n video(s) to %1", nullptr, queued).arg(folder)
                           : tr("Downloading %n video(s) to %1", nullptr, queued).arg(folder));
+}
+
+bool YouTubeWidget::confirmDownload(const std::vector<VideoInfo>& videos, YouTubeDownloader::Kind kind,
+                                    const QString& audioFormat, const QString& folder)
+{
+    QString what;
+    if(kind == YouTubeDownloader::Kind::Video) {
+        what = tr("video");
+    }
+    else {
+        QString format = audioFormat.isEmpty() ? config().audioFormat.trimmed().toLower() : audioFormat;
+        what           = (format.isEmpty() || format == "best"_L1) ? tr("audio (original format)")
+                                                                   : tr("audio as %1").arg(format.toUpper());
+    }
+
+    QString text = videos.size() == 1
+                     ? tr("Download %1 of \u201c%2\u201d?").arg(what, videos.front().title)
+                     : tr("Download %1 of %n videos?", nullptr, static_cast<int>(videos.size())).arg(what);
+    text += u"\n\n"_s + tr("Save to: %1").arg(folder);
+
+    const auto answer
+        = QMessageBox::question(this, tr("Download from YouTube"), text, QMessageBox::Yes | QMessageBox::No,
+                                QMessageBox::Yes);
+    return answer == QMessageBox::Yes;
+}
+
+void YouTubeWidget::downloadContainer(const VideoInfo& item, YouTubeDownloader::Kind kind,
+                                      const QString& audioFormat)
+{
+    if(!m_downloader) {
+        return;
+    }
+    m_status->setText(tr("Listing \u201c%1\u201d for download…").arg(item.title));
+
+    auto* watcher = new QFutureWatcher<ListResult>(this);
+    QObject::connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, item, kind, audioFormat]() {
+        watcher->deleteLater();
+        const ListResult result = watcher->result();
+        std::vector<VideoInfo> videos;
+        std::ranges::copy_if(result.videos, std::back_inserter(videos),
+                             [](const VideoInfo& video) { return video.kind == ItemKind::Video; });
+        if(videos.empty()) {
+            m_status->setText(result.error.isEmpty() ? tr("\u201c%1\u201d has no videos.").arg(item.title)
+                                                     : tr("Failed: %1").arg(result.error));
+            return;
+        }
+        if(!m_downloader) {
+            return;
+        }
+        const QString folder = QDir::toNativeSeparators(YouTubeDownloader::folderFor(kind, item.title));
+        if(!confirmDownload(videos, kind, audioFormat, folder)) {
+            m_status->setText(tr("Download cancelled."));
+            return;
+        }
+        const int queued = m_downloader->downloadToFolder(videos, kind, item.title, audioFormat);
+        m_status->setText(queued == 0 ? tr("Already downloading.")
+                                      : tr("Downloading %n video(s) to %1", nullptr, queued).arg(folder));
+    });
+    watcher->setFuture(QtConcurrent::run(
+        [link = linkForItem(item), token = m_actionStop.get_token()]() { return listVideos(link, token); }));
 }
 
 void YouTubeWidget::showResultsMenu(const QPoint& pos)
@@ -1247,6 +1361,21 @@ void YouTubeWidget::showResultsMenu(const QPoint& pos)
         menu->addAction(tr("&Play all"), this, &YouTubeWidget::playSelected);
         menu->addAction(tr("&Add all to current playlist"), this, &YouTubeWidget::addToCurrent);
         menu->addAction(tr("Send all to &new playlist"), this, &YouTubeWidget::sendToNew);
+
+        using Kind     = YouTubeDownloader::Kind;
+        auto* download = menu->addMenu(tr("&Download all to folder \u201c%1\u201d").arg(item.title));
+        download->setEnabled(m_downloader != nullptr);
+        download->addAction(tr("Audio as &MP3"), this,
+                            [this, item]() { downloadContainer(item, Kind::Audio, u"mp3"_s); });
+        download->addAction(tr("Audio as &WAV"), this,
+                            [this, item]() { downloadContainer(item, Kind::Audio, u"wav"_s); });
+        const QString format = config().audioFormat.trimmed().toLower();
+        if(format != "mp3"_L1 && format != "wav"_L1) {
+            const QString name = (format.isEmpty() || format == "best"_L1) ? tr("original format") : format.toUpper();
+            download->addAction(tr("Audio (%1)").arg(name), this,
+                                [this, item]() { downloadContainer(item, Kind::Audio); });
+        }
+        download->addAction(tr("&Videos"), this, [this, item]() { downloadContainer(item, Kind::Video); });
         menu->addSeparator();
     }
     else if(anyVideo) {

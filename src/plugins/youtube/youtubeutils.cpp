@@ -38,6 +38,8 @@
 #include <QUrlQuery>
 
 #include <algorithm>
+#include <atomic>
+#include <condition_variable>
 #include <mutex>
 
 #ifdef Q_OS_WIN
@@ -475,6 +477,8 @@ QString ytdlpTarget(const Link& link)
                 QString::fromLatin1(QUrl::toPercentEncoding(searchFilterParam(link.filters, link.searchType))));
         case LinkType::Artist:
             return u"https://music.youtube.com/channel/"_s + link.id;
+        case LinkType::Feed:
+            return link.id;
         case LinkType::None:
             break;
     }
@@ -525,6 +529,8 @@ QString describeLink(const Link& link)
             return QCoreApplication::translate("YouTube", "YouTube search: %1").arg(link.query);
         case LinkType::Artist:
             return QCoreApplication::translate("YouTube", "YouTube Music artist %1").arg(link.id);
+        case LinkType::Feed:
+            return QCoreApplication::translate("YouTube", "your YouTube feed");
         case LinkType::None:
             break;
     }
@@ -764,8 +770,17 @@ QStringList listArgs(const Link& link)
         }
         args << u"--playlist-end"_s << QString::number(pos + count);
     }
+    else if((link.type == LinkType::Channel || link.type == LinkType::Playlist || link.type == LinkType::Feed)
+            && link.limit > 0) {
+        // One page of a channel or playlist (the "More" button loads the next)
+        const int pos = std::max(link.pos, 0);
+        if(pos > 0) {
+            args << u"--playlist-start"_s << QString::number(pos + 1);
+        }
+        args << u"--playlist-end"_s << QString::number(pos + link.limit);
+    }
     else if(link.type == LinkType::Channel) {
-        // Listing a whole channel pages through every upload (minutes for big channels); show the newest ones
+        // Listing a whole channel pages through every upload (minutes for big channels); use the newest ones
         args << u"--playlist-end"_s << QString::number(ChannelVideoLimit);
     }
     args << u"--"_s << ytdlpTarget(link);
@@ -827,6 +842,82 @@ QString errorFromOutput(const QByteArray& stderrData)
     return error;
 }
 
+namespace {
+//! At most this many background detail lookups run at once (bursts are what trigger rate limits and bot checks).
+//! Playback, searches and opening pages are never held back by this.
+constexpr int MaxConcurrentYtdlp = 2;
+//! How long background lookups pause after YouTube rate limits or bot-checks us
+constexpr qint64 CooldownMs = 10LL * 60 * 1000;
+
+std::mutex& slotMutex()
+{
+    static std::mutex mutex;
+    return mutex;
+}
+std::condition_variable_any& slotCondition()
+{
+    static std::condition_variable_any condition;
+    return condition;
+}
+int& slotsInUse()
+{
+    static int count{0};
+    return count;
+}
+std::atomic<qint64>& cooldownUntil()
+{
+    static std::atomic<qint64> until{0};
+    return until;
+}
+
+bool isThrottleError(const QString& error)
+{
+    return error.contains("HTTP Error 429"_L1, Qt::CaseInsensitive)
+        || error.contains("Too Many Requests"_L1, Qt::CaseInsensitive)
+        || error.contains("rate-limit"_L1, Qt::CaseInsensitive) || error.contains("rate limit"_L1, Qt::CaseInsensitive)
+        || error.contains("not a bot"_L1, Qt::CaseInsensitive);
+}
+
+//! Holds one of the yt-dlp slots for its lifetime
+class YtdlpSlot
+{
+public:
+    explicit YtdlpSlot(const std::stop_token& token)
+    {
+        std::unique_lock lock{slotMutex()};
+        m_acquired = slotCondition().wait(lock, token, []() { return slotsInUse() < MaxConcurrentYtdlp; });
+        if(m_acquired) {
+            ++slotsInUse();
+        }
+    }
+    ~YtdlpSlot()
+    {
+        if(m_acquired) {
+            {
+                const std::scoped_lock lock{slotMutex()};
+                --slotsInUse();
+            }
+            slotCondition().notify_one();
+        }
+    }
+    YtdlpSlot(const YtdlpSlot&)            = delete;
+    YtdlpSlot& operator=(const YtdlpSlot&) = delete;
+
+    [[nodiscard]] bool acquired() const
+    {
+        return m_acquired;
+    }
+
+private:
+    bool m_acquired{false};
+};
+} // namespace
+
+bool youtubeCoolingDown()
+{
+    return QDateTime::currentMSecsSinceEpoch() < cooldownUntil().load();
+}
+
 RunResult runYtdlp(const QStringList& args, int timeoutMs, const std::stop_token& token)
 {
     RunResult result;
@@ -873,6 +964,10 @@ RunResult runYtdlp(const QStringList& args, int timeoutMs, const std::stop_token
 
     if(process.exitStatus() != QProcess::NormalExit || (process.exitCode() != 0 && output.trimmed().isEmpty())) {
         result.error = errorFromOutput(errors);
+        if(isThrottleError(result.error)) {
+            cooldownUntil().store(QDateTime::currentMSecsSinceEpoch() + CooldownMs);
+            qCWarning(YOUTUBE) << "YouTube is rate limiting; pausing background lookups for 10 minutes";
+        }
         if(result.error.isEmpty()) {
             result.error = QCoreApplication::translate("YouTube", "yt-dlp failed (exit code %1)").arg(process.exitCode());
         }
@@ -981,11 +1076,13 @@ Link linkForItem(const VideoInfo& item)
 std::vector<VideoInfo> fetchDetails(const QStringList& videoIds, const std::stop_token& token)
 {
     std::vector<VideoInfo> videos;
-    if(videoIds.isEmpty() || token.stop_requested()) {
+    if(videoIds.isEmpty() || token.stop_requested() || youtubeCoolingDown()) {
         return videos;
     }
 
     QStringList args = baseArgs();
+    // Background lookups: space out the requests so loading details does not look like a burst of bot traffic
+    args << u"--sleep-requests"_s << u"0.75"_s;
     QString format   = config().format.trimmed();
     if(format.isEmpty()) {
         format = QString::fromLatin1(DefaultFormat);
@@ -996,6 +1093,10 @@ std::vector<VideoInfo> fetchDetails(const QStringList& videoIds, const std::stop
         args << watchUrl(id);
     }
 
+    const YtdlpSlot slot{token};
+    if(!slot.acquired()) {
+        return videos;
+    }
     const RunResult result = runYtdlp(args, ResolveTimeoutMs * static_cast<int>(videoIds.size()), token);
     if(!result.ok) {
         qCWarning(YOUTUBE) << "Could not load details:" << result.error;
@@ -1081,4 +1182,60 @@ std::optional<VideoInfo> resolveVideo(const QString& videoId, bool forceRefresh,
     cacheVideo(info);
     return info;
 }
+
+QString resolveVideoStream(const QString& videoId, const std::stop_token& token, QString* error)
+{
+    struct CachedStream
+    {
+        QString url;
+        qint64 expiresAtMs{0};
+    };
+    static std::mutex mutex;
+    static QHash<QString, CachedStream> cache;
+
+    QString quality = config().videoStreamQuality.trimmed();
+    if(quality.isEmpty()) {
+        quality = QString::fromLatin1(DefaultVideoStreamQuality);
+    }
+    const QString key = videoId + u'@' + quality;
+    {
+        const std::scoped_lock lock{mutex};
+        if(const auto it = cache.constFind(key);
+           it != cache.cend() && it->expiresAtMs - QDateTime::currentMSecsSinceEpoch() > StreamExpiryMarginMs) {
+            return it->url;
+        }
+    }
+
+    // Prefer H.264 video-only streams (decoded by every platform's video backend); the audio comes from fooyin
+    QString format;
+    if(quality == "best"_L1) {
+        format = u"bestvideo[vcodec^=avc1]/bestvideo/best"_s;
+    }
+    else {
+        format = u"bestvideo[height<=%1][vcodec^=avc1]/bestvideo[height<=%1]/best[height<=%1]/best"_s.arg(quality);
+    }
+
+    QStringList args = baseArgs();
+    args << u"--no-playlist"_s << u"-f"_s << format << u"-g"_s << u"--"_s << watchUrl(videoId);
+    const RunResult result = runYtdlp(args, ResolveTimeoutMs, token);
+    if(!result.ok) {
+        if(error) {
+            *error = result.error;
+        }
+        return {};
+    }
+
+    const QString url = QString::fromUtf8(result.output).split(u'\n', Qt::SkipEmptyParts).value(0).trimmed();
+    if(url.isEmpty()) {
+        if(error) {
+            *error = QCoreApplication::translate("YouTube", "No video stream found");
+        }
+        return {};
+    }
+
+    const std::scoped_lock lock{mutex};
+    cache.insert(key, {.url = url, .expiresAtMs = streamExpiry(url)});
+    return url;
+}
+
 } // namespace Fooyin::YouTube

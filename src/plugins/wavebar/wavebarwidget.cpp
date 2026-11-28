@@ -116,6 +116,10 @@ WaveBarWidget::WaveBarWidget(std::shared_ptr<AudioLoader> audioLoader, DbConnect
     QObject::connect(m_builder.get(), &WaveformBuilder::waveformRescaled, m_seekbar, &WaveSeekBar::processData);
 
     QObject::connect(playerController, &PlayerController::positionChanged, this, [this](uint64_t position) {
+        if(m_waveformPending && position >= 300) {
+            m_waveformPending = false;
+            refreshTrack(false, true);
+        }
         if(displayingCurrentTrack()) {
             m_seekbar->setPosition(position);
         }
@@ -794,6 +798,21 @@ void WaveBarWidget::refreshTrack(bool update, bool force)
 
     if(!track.isValid()) {
         m_seekbar->processData({});
+    }
+    // Virtual tracks (e.g. YouTube) have to be streamed to build a waveform: only do that for the playing track,
+    // not for every track that gets selected
+    m_waveformPending = false;
+    if(track.isValid() && track.isVirtual()) {
+        if(!track.sameIdentityAs(m_playerController->currentTrack())) {
+            m_seekbar->processData({});
+            return;
+        }
+        // Let the audio start first: streaming the track for the waveform would compete with it
+        if(m_playerController->currentPosition() < 300) {
+            m_waveformPending = true;
+            m_seekbar->processData({});
+            return;
+        }
     }
     m_builder->generateAndScale(track, update);
 }

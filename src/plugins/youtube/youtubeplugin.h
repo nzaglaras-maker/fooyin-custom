@@ -45,6 +45,7 @@ struct TrackSelection;
 
 namespace YouTube {
 class YouTubeDownloader;
+class YouTubeVideoController;
 class YouTubeWidget;
 
 class YouTubePlugin : public QObject,
@@ -80,6 +81,7 @@ private:
     TrackSelectionController* m_trackSelection{nullptr};
     EditableLayout* m_editableLayout{nullptr};
     YouTubeDownloader* m_downloader{nullptr};
+    YouTubeVideoController* m_video{nullptr};
     QPointer<YouTubeWidget> m_window;
     std::stop_source m_stop;
 };

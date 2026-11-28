@@ -120,6 +120,11 @@ private:
     void addToCurrent();
     void sendToNew();
     void downloadSelected(YouTubeDownloader::Kind kind, const QString& audioFormat = {});
+    //! Asks before downloading; true when the user agrees
+    [[nodiscard]] bool confirmDownload(const std::vector<VideoInfo>& videos, YouTubeDownloader::Kind kind,
+                                       const QString& audioFormat, const QString& folder);
+    //! Downloads everything in a playlist/channel/album row into a folder named after it
+    void downloadContainer(const VideoInfo& item, YouTubeDownloader::Kind kind, const QString& audioFormat = {});
 
     void showResultsMenu(const QPoint& pos);
     void showHeaderMenu(const QPoint& pos);
@@ -161,6 +166,7 @@ private:
     SearchFilters m_filters;
     //! YouTube Music: token for the next page of the current search
     QString m_continuation;
+    bool m_moreAvailable{true};
 
     //! Results shown before a playlist/album/channel/artist was opened
     struct Page

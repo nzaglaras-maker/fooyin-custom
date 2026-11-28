@@ -20,9 +20,14 @@
 #include "youtubeplugin.h"
 
 #include "youtubedownloader.h"
+#include "youtubedownloadswidget.h"
 #include "youtubeinput.h"
 #include "youtubepage.h"
 #include "youtubewidget.h"
+
+#ifdef FOOYIN_YOUTUBE_VIDEO
+#include "youtubevideo.h"
+#endif
 
 #include <core/player/playercontroller.h>
 #include <core/playlist/playlist.h>
@@ -96,6 +101,21 @@ void YouTubePlugin::initialise(const GuiPluginContext& context)
     context.widgetProvider->registerWidget(u"YouTube"_s, [this]() { return createWidget(); }, tr("YouTube"));
     context.widgetProvider->setSubMenus(u"YouTube"_s, {tr("Internet")});
 
+    // All YouTube downloads in their own panel, with progress bars and pause/resume/cancel
+    context.widgetProvider->registerWidget(
+        u"YouTubeDownloads"_s, [this]() { return new YouTubeDownloadsWidget(m_downloader); }, tr("YouTube Downloads"));
+    context.widgetProvider->setSubMenus(u"YouTubeDownloads"_s, {tr("Internet")});
+
+#ifdef FOOYIN_YOUTUBE_VIDEO
+    // Video of the playing YouTube track: a panel (e.g. in place of the artwork) and a pop-up player
+    m_video = new YouTubeVideoController(m_playerController, this);
+    auto* widgetProvider = context.widgetProvider;
+    widgetProvider->registerWidget(
+        u"YouTubeVideo"_s, [this, widgetProvider]() { return new YouTubeVideoWidget(m_video, widgetProvider); },
+        tr("YouTube Video"));
+    widgetProvider->setSubMenus(u"YouTubeVideo"_s, {tr("Internet")});
+#endif
+
     auto* actionManager = context.actionManager;
     auto* fileMenu      = actionManager->actionContainer(Constants::Menus::File);
 
@@ -105,6 +125,19 @@ void YouTubePlugin::initialise(const GuiPluginContext& context)
     showYouTubeCmd->setCategories({tr("File")});
     fileMenu->addAction(showYouTubeCmd, Actions::Groups::One);
     QObject::connect(showYouTube, &QAction::triggered, this, [this]() { this->showYouTube(); });
+
+#ifdef FOOYIN_YOUTUBE_VIDEO
+    auto* showVideo = new QAction(tr("YouTube &Video Player…"), this);
+    showVideo->setStatusTip(tr("Show the video of the playing YouTube track in a pop-up player"));
+    auto* showVideoCmd = actionManager->registerAction(showVideo, "YouTube.ShowVideo");
+    showVideoCmd->setCategories({tr("File")});
+    fileMenu->addAction(showVideoCmd, Actions::Groups::One);
+    QObject::connect(showVideo, &QAction::triggered, this, [this]() {
+        if(m_video) {
+            m_video->showWindow();
+        }
+    });
+#endif
 
     auto* expandAction = new QAction(tr("Expand YouTube links"), this);
     expandAction->setStatusTip(

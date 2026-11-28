@@ -129,6 +129,8 @@ private:
     std::unique_ptr<WaveformBuilder> m_builder;
     ConfigData m_config;
     Track m_displayedTrack;
+    //! Waveform for a virtual (e.g. YouTube) track waits until its audio has started playing
+    bool m_waveformPending{false};
 };
 } // namespace WaveBar
 } // namespace Fooyin

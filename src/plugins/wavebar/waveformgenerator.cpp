@@ -313,7 +313,8 @@ QString WaveformGenerator::setup(const Track& track, int samplesPerChannel)
         return {};
     }
 
-    if(!track.isInArchive() && !QFile::exists(track.filepath())) {
+    // Virtual tracks (e.g. YouTube) are decoded through their input plugin rather than read from disk
+    if(!track.isInArchive() && !track.isVirtual() && !QFile::exists(track.filepath())) {
         return {};
     }
 

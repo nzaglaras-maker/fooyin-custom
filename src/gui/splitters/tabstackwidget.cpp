@@ -33,6 +33,7 @@
 #include <QMenu>
 #include <QStyleOptionViewItem>
 #include <QTabBar>
+#include <QTimer>
 #include <QVBoxLayout>
 
 using namespace Qt::StringLiterals;
@@ -57,6 +58,21 @@ TabStackWidget::TabStackWidget(WidgetProvider* widgetProvider, SettingsManager* 
         if(index != m_tabs->editableTabBar()->currentIndex()) {
             m_tabs->editableTabBar()->closeEditor();
         }
+    });
+    // On macOS, a tab stack in a window that also holds OpenGL/Metal widgets (projectM, video) can leave the newly
+    // shown tab blank until something forces a repaint. Repaint the whole page after every switch.
+    QObject::connect(m_tabs, &QTabWidget::currentChanged, this, [this]() {
+        QTimer::singleShot(0, this, [this]() {
+            QWidget* page = m_tabs->currentWidget();
+            if(!page) {
+                return;
+            }
+            page->update();
+            const auto children = page->findChildren<QWidget*>();
+            for(QWidget* child : children) {
+                child->update();
+            }
+        });
     });
     QObject::connect(m_tabs->tabBar(), &QTabBar::tabMoved, this, [this](int from, int to) {
         if(from >= 0 && std::cmp_less(from, m_widgets.size())) {

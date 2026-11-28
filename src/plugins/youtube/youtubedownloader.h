@@ -49,6 +49,8 @@ public:
         Done,
         Failed,
         Cancelled,
+        //! Stopped by the user; resuming continues from the partly downloaded file
+        Paused,
     };
 
     struct Job
@@ -61,6 +63,8 @@ public:
         QString videoId;
         QString title;
         QString folder;
+        //! Name the file after the video title only (no "[video id]" suffix)
+        bool plainName{false};
         double percent{0.0};
         QString speed;
         QString eta;
@@ -74,7 +78,18 @@ public:
     //! Queues downloads of @p videos; returns the number queued (videos already queued/running are skipped).
     //! @p audioFormat (mp3, wav, ...) overrides the audio format from the settings for audio downloads.
     int download(const std::vector<VideoInfo>& videos, Kind kind, const QString& audioFormat = {});
+    /*!
+     * Queues downloads of @p videos into a subfolder named @p folderName (made safe for file names) of the
+     * download folder, with files named after the video titles. Returns the number queued.
+     */
+    int downloadToFolder(const std::vector<VideoInfo>& videos, Kind kind, const QString& folderName,
+                         const QString& audioFormat = {});
+    //! The folder downloadToFolder() saves into for @p folderName
+    [[nodiscard]] static QString folderFor(Kind kind, const QString& folderName);
     void cancel(int id);
+    //! Pauses a waiting or downloading job (yt-dlp keeps the partial file, so resuming continues from there)
+    void pause(int id);
+    void resume(int id);
     //! Removes finished, failed and cancelled downloads from the list
     void clearFinished();
     void cancelAll();
@@ -101,6 +116,8 @@ private:
         QByteArray stderrData;
     };
 
+    int queue(const std::vector<VideoInfo>& videos, Kind kind, const QString& folder, bool plainName,
+              const QString& audioFormat);
     Job* findJob(int id);
     void startNext();
     void startJob(Job& job);

@@ -55,6 +55,8 @@ void loadConfig(SettingsManager* settings)
     cfg.videoDir         = settings->fileValue(VideoDirSetting, QString{}).toString();
     cfg.audioFormat  = settings->fileValue(AudioFormatSetting, QString::fromLatin1(DefaultAudioFormat)).toString();
     cfg.videoQuality = settings->fileValue(VideoQualitySetting, QString::fromLatin1(DefaultVideoQuality)).toString();
+    cfg.videoStreamQuality
+        = settings->fileValue(VideoStreamQualitySetting, QString::fromLatin1(DefaultVideoStreamQuality)).toString();
     setConfig(cfg);
 }
 
@@ -92,6 +94,7 @@ private:
     QLineEdit* m_videoDir;
     QComboBox* m_audioFormat;
     QComboBox* m_videoQuality;
+    QComboBox* m_videoStreamQuality;
 };
 
 YouTubePageWidget::YouTubePageWidget(SettingsManager* settings)
@@ -112,6 +115,7 @@ YouTubePageWidget::YouTubePageWidget(SettingsManager* settings)
     , m_videoDir{new QLineEdit(this)}
     , m_audioFormat{new QComboBox(this)}
     , m_videoQuality{new QComboBox(this)}
+    , m_videoStreamQuality{new QComboBox(this)}
 {
     auto* ytdlpGroup  = new QGroupBox(tr("yt-dlp"), this);
     auto* ytdlpLayout = new QGridLayout(ytdlpGroup);
@@ -222,6 +226,12 @@ YouTubePageWidget::YouTubePageWidget(SettingsManager* settings)
     for(const int height : {2160, 1440, 1080, 720, 480, 360}) {
         m_videoQuality->addItem(tr("Up to %1p").arg(height), QString::number(height));
     }
+    m_videoStreamQuality->addItem(tr("Best available"), u"best"_s);
+    for(const int height : {2160, 1440, 1080, 720, 480, 360, 240}) {
+        m_videoStreamQuality->addItem(tr("Up to %1p").arg(height), QString::number(height));
+    }
+    m_videoStreamQuality->setToolTip(
+        tr("Quality of the video shown in the YouTube Video panel and pop-up player while a YouTube track plays"));
 
     const auto addFolderRow = [this, downloadLayout](int row, const QString& label, QLineEdit* edit) {
         auto* browseDir = new QPushButton(tr("Browse…"), this);
@@ -246,6 +256,8 @@ YouTubePageWidget::YouTubePageWidget(SettingsManager* settings)
     addFolderRow(downloadRow++, tr("Video folder"), m_videoDir);
     downloadLayout->addWidget(new QLabel(tr("Video quality") + u":"_s, this), downloadRow, 0);
     downloadLayout->addWidget(m_videoQuality, downloadRow++, 1, Qt::AlignLeft);
+    downloadLayout->addWidget(new QLabel(tr("Playback video quality") + u":"_s, this), downloadRow, 0);
+    downloadLayout->addWidget(m_videoStreamQuality, downloadRow++, 1, Qt::AlignLeft);
     auto* downloadHelp = new QLabel(tr("Videos are saved as MP4. Converting and merging use FFmpeg, which yt-dlp "
                                        "looks for next to itself or on PATH."),
                                     this);
@@ -398,6 +410,9 @@ void YouTubePageWidget::load()
     const QString videoQuality
         = m_settings->fileValue(VideoQualitySetting, QString::fromLatin1(DefaultVideoQuality)).toString();
     m_videoQuality->setCurrentIndex(std::max(0, m_videoQuality->findData(videoQuality)));
+    const QString streamQuality
+        = m_settings->fileValue(VideoStreamQualitySetting, QString::fromLatin1(DefaultVideoStreamQuality)).toString();
+    m_videoStreamQuality->setCurrentIndex(std::max(0, m_videoStreamQuality->findData(streamQuality)));
 }
 
 void YouTubePageWidget::apply()
@@ -416,6 +431,7 @@ void YouTubePageWidget::apply()
     m_settings->fileSet(VideoDirSetting, m_videoDir->text().trimmed());
     m_settings->fileSet(AudioFormatSetting, m_audioFormat->currentData().toString());
     m_settings->fileSet(VideoQualitySetting, m_videoQuality->currentData().toString());
+    m_settings->fileSet(VideoStreamQualitySetting, m_videoStreamQuality->currentData().toString());
     loadConfig(m_settings);
 }
 
@@ -434,6 +450,7 @@ void YouTubePageWidget::reset()
     m_settings->fileRemove(VideoDirSetting);
     m_settings->fileRemove(AudioFormatSetting);
     m_settings->fileRemove(VideoQualitySetting);
+    m_settings->fileRemove(VideoStreamQualitySetting);
     loadConfig(m_settings);
 }
 
