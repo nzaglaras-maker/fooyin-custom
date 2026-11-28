@@ -36,6 +36,26 @@ struct PlaylistInfo
     QByteArray extraProperties;
 };
 
+/** Thread-safe copy of the parts of a playlist that need writing, taken on the main thread. */
+struct PlaylistSaveSnapshot
+{
+    UId id;
+    int dbId{-1};
+    QString name;
+    int index{-1};
+    bool isAutoPlaylist{false};
+    QString query;
+    QString sortQuery;
+    bool forceSorted{true};
+    QByteArray extraProperties;
+    bool modified{false};
+    bool tracksModified{false};
+    TrackList tracks;
+
+    static PlaylistSaveSnapshot from(const Playlist& playlist);
+};
+using PlaylistSaveSnapshots = std::vector<PlaylistSaveSnapshot>;
+
 class PlaylistDatabase : public DbModule
 {
 public:
@@ -49,11 +69,13 @@ public:
     Track ensureTrack(Track track) const;
     bool savePlaylist(Playlist& playlist);
     bool saveModifiedPlaylists(const PlaylistList& playlists);
+    /** Writes snapshots in one transaction; safe to call from any thread with its own connection. */
+    bool saveSnapshots(const PlaylistSaveSnapshots& snapshots);
     bool removePlaylist(int id);
     bool renamePlaylist(int id, const QString& name);
 
 private:
-    bool writePlaylist(const Playlist& playlist);
+    bool writePlaylist(const PlaylistSaveSnapshot& playlist);
     bool insertPlaylistTrack(int playlistId, int trackId, int index);
     bool insertPlaylistTracks(int playlistId, const TrackList& tracks);
     TrackList populatePlaylistTracks(const Playlist& playlist, const std::unordered_map<int, Track>& tracks);

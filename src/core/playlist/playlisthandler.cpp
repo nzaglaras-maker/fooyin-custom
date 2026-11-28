@@ -32,6 +32,8 @@
 #include <core/playlist/playlist.h>
 #include <core/scripting/trackqueryfilter.h>
 #include <utils/async.h>
+#include <utils/database/dbconnectionhandler.h>
+#include <utils/database/dbconnectionprovider.h>
 #include <utils/crypto.h>
 #include <utils/helpers.h>
 #include <utils/settings/settingsmanager.h>
@@ -39,6 +41,8 @@
 
 #include <QFileInfo>
 #include <QFuture>
+#include <QThreadPool>
+#include <QtConcurrent>
 #include <QLoggingCategory>
 
 #include <deque>
@@ -175,6 +179,10 @@ public:
     void resetShuffleOrder();
     void updateIndices();
     void savePlaylists();
+    void savePlaylistsAsync();
+    void waitForPendingSave();
+    void saveActivePlaylistId() const;
+    void restoreModifiedFlags(const PlaylistSaveSnapshots& snapshots);
     PlaylistTrackList ensureDatabaseTracks(Playlist* playlist, const PlaylistTrackList& tracks) const;
     void replacePlaylistTracks(Playlist* playlist, const PlaylistTrackList& tracks,
                                PlaylistTrackChangeSource source           = PlaylistTrackChangeSource::External,
@@ -212,6 +220,10 @@ public:
     bool m_stopping{false};
     std::stop_source m_autoPlaylistStop;
     QFuture<std::vector<AutoPlaylistResult>> m_autoPlaylistFuture;
+
+    // Autosaves run here (one thread, FIFO) so the main thread never waits on the database lock
+    QThreadPool m_savePool;
+    QFuture<void> m_pendingSave;
 };
 
 PlaylistHandlerPrivate::PlaylistHandlerPrivate(PlaylistHandler* self, DbConnectionPoolPtr dbPool,
@@ -225,6 +237,9 @@ PlaylistHandlerPrivate::PlaylistHandlerPrivate(PlaylistHandler* self, DbConnecti
 {
     const DbConnectionProvider dbProvider{m_dbPool};
     m_playlistConnector.initialise(dbProvider);
+
+    m_savePool.setMaxThreadCount(1);
+    m_savePool.setExpiryTimeout(-1);
 }
 
 void PlaylistHandlerPrivate::reloadPlaylists()
@@ -579,6 +594,9 @@ void PlaylistHandlerPrivate::updateIndices()
 
 void PlaylistHandlerPrivate::savePlaylists()
 {
+    // Synchronous save (shutdown, library removal): finish queued autosaves first so they can't overwrite this one
+    waitForPendingSave();
+
     PlaylistList playlistsToSave;
 
     for(const auto& playlist : m_playlists) {
@@ -593,7 +611,59 @@ void PlaylistHandlerPrivate::savePlaylists()
     }
 
     m_playlistConnector.saveModifiedPlaylists(playlistsToSave);
+    saveActivePlaylistId();
+}
 
+void PlaylistHandlerPrivate::savePlaylistsAsync()
+{
+    PlaylistSaveSnapshots snapshots;
+
+    for(const auto& playlist : m_playlists) {
+        if(playlist->isTemporary()) {
+            continue;
+        }
+        if(playlist->modified() || playlist->tracksModified()) {
+            snapshots.emplace_back(PlaylistSaveSnapshot::from(*playlist));
+            // Changes made after this point mark the playlist again and are picked up by the next save
+            playlist->resetFlags();
+        }
+    }
+
+    saveActivePlaylistId();
+
+    if(snapshots.empty()) {
+        return;
+    }
+
+    m_pendingSave
+        = QtConcurrent::run(&m_savePool, [this, self = m_self, dbPool = m_dbPool, snapshots = std::move(snapshots)]() {
+              const DbConnectionHandler dbHandler{dbPool};
+              PlaylistDatabase database;
+              database.initialise(DbConnectionProvider{dbPool});
+
+              if(database.saveSnapshots(snapshots)) {
+                  return;
+              }
+
+              qCWarning(PL_HANDLER) << "Failed to save playlists; will retry";
+              QMetaObject::invokeMethod(
+                  self,
+                  [this, self, snapshots]() {
+                      restoreModifiedFlags(snapshots);
+                      Q_EMIT self->playlistsSaveFailed();
+                  },
+                  Qt::QueuedConnection);
+          });
+}
+
+void PlaylistHandlerPrivate::waitForPendingSave()
+{
+    // Single-threaded FIFO pool: once the latest save is done, all earlier ones are too
+    m_pendingSave.waitForFinished();
+}
+
+void PlaylistHandlerPrivate::saveActivePlaylistId() const
+{
     if(!m_activePlaylist) {
         return;
     }
@@ -603,6 +673,24 @@ void PlaylistHandlerPrivate::savePlaylists()
     }
     else {
         PlaybackState::saveActivePlaylistDbId(m_activePlaylist->dbId());
+    }
+}
+
+void PlaylistHandlerPrivate::restoreModifiedFlags(const PlaylistSaveSnapshots& snapshots)
+{
+    for(const auto& snapshot : snapshots) {
+        const auto it = std::ranges::find_if(m_playlists, [&snapshot](const auto& playlist) {
+            return playlist->id() == snapshot.id && playlist->dbId() == snapshot.dbId;
+        });
+        if(it == m_playlists.cend()) {
+            continue;
+        }
+        if(snapshot.modified) {
+            (*it)->setModified(true);
+        }
+        if(snapshot.tracksModified) {
+            (*it)->setTracksModified(true);
+        }
     }
 }
 
@@ -1326,6 +1414,7 @@ void PlaylistHandler::renamePlaylist(const UId& id, const QString& name)
 
     const QString newName = p->findUniqueName(name.isEmpty() ? u"Playlist"_s : name);
 
+    p->waitForPendingSave();
     if(!playlist->isTemporary() && !p->m_playlistConnector.renamePlaylist(playlist->dbId(), newName)) {
         qCDebug(PL_HANDLER) << "Playlist could not be renamed to" << name;
         return;
@@ -1366,6 +1455,7 @@ void PlaylistHandler::removePlaylist(const UId& id)
         }
     };
 
+    p->waitForPendingSave();
     if(!playlist->isTemporary() && !p->m_playlistConnector.removePlaylist(playlist->dbId())) {
         createDefaultIfEmpty();
         return;
@@ -1430,6 +1520,7 @@ Playlist* PlaylistHandler::restorePlaylist(const UId& id)
     if(playlist->isAutoPlaylist()) {
         p->regenerateAutoPlaylists();
     }
+    p->waitForPendingSave();
     p->m_playlistConnector.savePlaylist(*playlist);
 
     Q_EMIT playlistAdded(playlist);
@@ -1478,10 +1569,17 @@ void PlaylistHandler::savePlaylists()
     p->savePlaylists();
 }
 
+void PlaylistHandler::savePlaylistsAsync()
+{
+    p->updateIndices();
+    p->savePlaylistsAsync();
+}
+
 void PlaylistHandler::savePlaylist(const UId& id)
 {
     if(auto* playlistToSave = playlistById(id)) {
         p->updateIndices();
+        p->waitForPendingSave();
         p->m_playlistConnector.savePlaylist(*playlistToSave);
     }
 }

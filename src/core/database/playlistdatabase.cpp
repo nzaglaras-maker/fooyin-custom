@@ -137,24 +137,41 @@ bool PlaylistDatabase::savePlaylist(Playlist& playlist)
     return saveModifiedPlaylists({&playlist});
 }
 
+PlaylistSaveSnapshot PlaylistSaveSnapshot::from(const Playlist& playlist)
+{
+    PlaylistSaveSnapshot snapshot;
+    snapshot.id             = playlist.id();
+    snapshot.dbId           = playlist.dbId();
+    snapshot.modified       = playlist.modified();
+    snapshot.tracksModified = playlist.tracksModified();
+    if(snapshot.modified) {
+        snapshot.name            = playlist.name();
+        snapshot.index           = playlist.index();
+        snapshot.isAutoPlaylist  = playlist.isAutoPlaylist();
+        snapshot.query           = playlist.query();
+        snapshot.sortQuery       = playlist.sortQuery();
+        snapshot.forceSorted     = playlist.forceSorted();
+        snapshot.extraProperties = playlist.serialiseExtraProperties();
+    }
+    if(snapshot.tracksModified) {
+        snapshot.tracks = playlist.tracks();
+    }
+    return snapshot;
+}
+
 bool PlaylistDatabase::saveModifiedPlaylists(const PlaylistList& playlists)
 {
     if(playlists.empty()) {
         return true;
     }
 
-    DbTransaction transaction{db()};
-    if(!transaction) {
-        return false;
-    }
-
+    PlaylistSaveSnapshots snapshots;
+    snapshots.reserve(playlists.size());
     for(const auto& playlist : playlists) {
-        if(!writePlaylist(*playlist)) {
-            return false;
-        }
+        snapshots.emplace_back(PlaylistSaveSnapshot::from(*playlist));
     }
 
-    if(!transaction.commit()) {
+    if(!saveSnapshots(snapshots)) {
         return false;
     }
 
@@ -163,6 +180,26 @@ bool PlaylistDatabase::saveModifiedPlaylists(const PlaylistList& playlists)
     }
 
     return true;
+}
+
+bool PlaylistDatabase::saveSnapshots(const PlaylistSaveSnapshots& snapshots)
+{
+    if(snapshots.empty()) {
+        return true;
+    }
+
+    DbTransaction transaction{db()};
+    if(!transaction) {
+        return false;
+    }
+
+    for(const auto& snapshot : snapshots) {
+        if(!writePlaylist(snapshot)) {
+            return false;
+        }
+    }
+
+    return transaction.commit();
 }
 
 bool PlaylistDatabase::removePlaylist(int id)
@@ -190,9 +227,9 @@ bool PlaylistDatabase::renamePlaylist(int id, const QString& name)
     return query.exec();
 }
 
-bool PlaylistDatabase::writePlaylist(const Playlist& playlist)
+bool PlaylistDatabase::writePlaylist(const PlaylistSaveSnapshot& playlist)
 {
-    if(playlist.modified()) {
+    if(playlist.modified) {
         static const QString statement = u"UPDATE Playlists SET Name = :name, PlaylistIndex = :index, IsAutoPlaylist = "
                                          ":isAutoPlaylist, Query = :query, SortQuery = :sortQuery, "
                                          "ForceSorted = :forceSorted, ExtraProperties = :extraProperties "
@@ -200,21 +237,21 @@ bool PlaylistDatabase::writePlaylist(const Playlist& playlist)
 
         DbQuery query{db(), statement};
 
-        query.bindValue(u":name"_s, playlist.name());
-        query.bindValue(u":index"_s, playlist.index());
-        query.bindValue(u":isAutoPlaylist"_s, playlist.isAutoPlaylist());
-        query.bindValue(u":query"_s, playlist.query());
-        query.bindValue(u":sortQuery"_s, playlist.sortQuery());
-        query.bindValue(u":forceSorted"_s, playlist.forceSorted());
-        query.bindValue(u":extraProperties"_s, playlist.serialiseExtraProperties());
-        query.bindValue(u":id"_s, playlist.dbId());
+        query.bindValue(u":name"_s, playlist.name);
+        query.bindValue(u":index"_s, playlist.index);
+        query.bindValue(u":isAutoPlaylist"_s, playlist.isAutoPlaylist);
+        query.bindValue(u":query"_s, playlist.query);
+        query.bindValue(u":sortQuery"_s, playlist.sortQuery);
+        query.bindValue(u":forceSorted"_s, playlist.forceSorted);
+        query.bindValue(u":extraProperties"_s, playlist.extraProperties);
+        query.bindValue(u":id"_s, playlist.dbId);
 
         if(!query.exec()) {
             return false;
         }
     }
 
-    if(playlist.tracksModified() && !insertPlaylistTracks(playlist.dbId(), playlist.tracks())) {
+    if(playlist.tracksModified && !insertPlaylistTracks(playlist.dbId, playlist.tracks)) {
         return false;
     }
 

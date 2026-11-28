@@ -147,6 +147,7 @@ Application::Application(QObject* parent)
     QObject::connect(m_playlistHandler, &PlaylistHandler::tracksChanged, this, &Application::startSaveTimer);
     QObject::connect(m_playlistHandler, &PlaylistHandler::tracksUpdated, this, &Application::startSaveTimer);
     QObject::connect(m_playlistHandler, &PlaylistHandler::tracksRemoved, this, &Application::startSaveTimer);
+    QObject::connect(m_playlistHandler, &PlaylistHandler::playlistsSaveFailed, this, &Application::startSaveTimer);
     QObject::connect(
         m_playlistHandler, &PlaylistHandler::playlistsPopulated, this,
         [this]() {
@@ -370,7 +371,7 @@ void Application::timerEvent(QTimerEvent* event)
         if(m_settings->fileValue(Settings::Core::Internal::AutoExportPlaylists).toBool()) {
             exportAllPlaylists(false);
         }
-        m_playlistHandler->savePlaylists();
+        m_playlistHandler->savePlaylistsAsync();
     }
     else if(event->timerId() == m_playbackQueueSaveTimer.timerId()) {
         m_playbackQueueSaveTimer.stop();

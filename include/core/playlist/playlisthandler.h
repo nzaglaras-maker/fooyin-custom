@@ -144,7 +144,10 @@ public:
     /** Prime upcoming track state/metadata for seamless transition preparation. */
     void prepareUpcomingTrack();
 
+    /** Saves modified playlists, blocking until written (waits for any queued autosave first). */
     void savePlaylists();
+    /** Snapshots modified playlists and writes them on a background thread. */
+    void savePlaylistsAsync();
     void savePlaylist(const UId& id);
     /** Completes pending autoplaylist updates and stops scheduling workers before shutdown. */
     void finishPendingUpdates();
@@ -158,6 +161,8 @@ Q_SIGNALS:
     void playlistUpdated(Fooyin::Playlist* playlist);
     void playlistIndexChanged(Fooyin::Playlist* playlist);
     void activePlaylistChanged(Fooyin::Playlist* playlist);
+    /** A background save failed; affected playlists are marked modified again. */
+    void playlistsSaveFailed();
     void activePlaylistDeleted();
     void playlistReferencesRemapRequested(const Fooyin::UId& fromPlaylistId, const Fooyin::UId& toPlaylistId);
 
