@@ -10,6 +10,8 @@ on:
     paths-ignore:
       - '*.md'
       - 'data/translations/**'
+      - '.github/**'
+      - 'mac/**'
   workflow_dispatch:
 
 permissions:
