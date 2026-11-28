@@ -118,8 +118,11 @@ LogWidget::LogWidget(SettingsManager* settings, QWidget* parent)
 
     m_view->setModel(m_model);
     m_view->setUniformRowHeights(true);
-    m_view->header()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    // Not ResizeToContents: that re-measures every row (up to 1000) on each insert, which stalls the GUI for
+    // hundreds of ms once the log fills up. Widen columns from the newly added rows instead.
+    m_view->header()->setSectionResizeMode(QHeaderView::Interactive);
     m_view->header()->setStretchLastSection(false);
+    fitColumnsToRows(0, m_model->rowCount({}) - 1);
     m_view->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
     m_view->setVerticalScrollMode(QAbstractItemView::ScrollPerItem);
     m_view->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -156,7 +159,8 @@ LogWidget::LogWidget(SettingsManager* settings, QWidget* parent)
             }
         }
     });
-    QObject::connect(m_model, &QAbstractItemModel::rowsInserted, this, [this]() {
+    QObject::connect(m_model, &QAbstractItemModel::rowsInserted, this, [this](const QModelIndex&, int first, int last) {
+        fitColumnsToRows(first, last);
         if(m_scrollIsAtBottom) {
             m_scrollThrottler->throttle();
         }
@@ -165,7 +169,10 @@ LogWidget::LogWidget(SettingsManager* settings, QWidget* parent)
     QObject::connect(m_wordWrap, &QCheckBox::toggled, this, [this](bool enabled) {
         m_view->setUniformRowHeights(!enabled);
         m_view->header()->setSectionResizeMode(LogModel::Message,
-                                               enabled ? QHeaderView::Stretch : QHeaderView::ResizeToContents);
+                                               enabled ? QHeaderView::Stretch : QHeaderView::Interactive);
+        if(!enabled) {
+            fitColumnsToRows(0, m_model->rowCount({}) - 1);
+        }
         m_view->setWordWrap(enabled);
         m_view->setVerticalScrollMode(enabled ? QAbstractItemView::ScrollPerPixel : QAbstractItemView::ScrollPerItem);
     });
@@ -233,6 +240,29 @@ void LogWidget::timerEvent(QTimerEvent* event)
     }
 
     QWidget::timerEvent(event);
+}
+
+void LogWidget::fitColumnsToRows(int first, int last)
+{
+    auto* header = m_view->header();
+    if(!header || last < first) {
+        return;
+    }
+
+    const int columnCount = m_model->columnCount({});
+    for(int column{0}; column < columnCount; ++column) {
+        if(header->sectionResizeMode(column) == QHeaderView::Stretch) {
+            continue;
+        }
+
+        int width = std::max(header->sectionSize(column), header->sectionSizeHint(column));
+        for(int row{first}; row <= last; ++row) {
+            width = std::max(width, m_view->sizeHintForIndex(m_model->index(row, column, {})).width());
+        }
+        if(width != header->sectionSize(column)) {
+            header->resizeSection(column, width);
+        }
+    }
 }
 
 void LogWidget::copySelectedRows() const

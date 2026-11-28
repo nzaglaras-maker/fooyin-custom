@@ -88,6 +88,10 @@ private:
 
     void tick();
     bool renderLatestSpectrum();
+    //! The configured FFT size, shrunk for low sample rates so the window spans the same time as at 44.1 kHz
+    [[nodiscard]] int effectiveFftSize() const;
+    //! Playback time to analyse, following the engine's clock without its per-chunk jitter
+    [[nodiscard]] uint64_t smoothedTimeMs();
     bool updateLevelsFromSpectrum(const VisualisationSession::SpectrumWindow& spectrum);
     void computeFoobarLevels(const VisualisationSession::SpectrumWindow& spectrum, std::vector<float>& levels) const;
 
@@ -118,6 +122,7 @@ private:
     [[nodiscard]] QRect dirtyRectForBar(int index) const;
     [[nodiscard]] QRect dirtyRectForSpectrum() const;
 
+    void updateOpaquePainting();
     void invalidateStaticLayer();
     void updateDirtyRegion(QRegion& dirtyRegion);
     void repaintDirtyRegion(const QRegion& dirtyRegion);
@@ -151,6 +156,15 @@ private:
     bool m_stopped;
     Gui::FrameTimer m_updateTimer;
     QElapsedTimer m_elapsedTimer;
+    QElapsedTimer m_clockTimer;
+    double m_smoothTimeMs{0.0};
+    //! How far behind the playback clock the analysis is centred, so its window never runs past buffered audio
+    double m_analysisDelayMs{0.0};
+    //! Sample rate of the last analysed audio, to scale the FFT size for low rates
+    int m_lastSampleRate{0};
+    QElapsedTimer m_delayClock;
+    QElapsedTimer m_sincePinned;
+    bool m_clockValid{false};
     QPointer<ToolTip> m_toolTip;
     int m_toolTipBand;
     mutable QPixmap m_staticLayer;

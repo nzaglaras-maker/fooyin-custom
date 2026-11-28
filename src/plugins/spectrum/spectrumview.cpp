@@ -212,6 +212,7 @@ void SpectrumView::setConfig(const SpectrumWidget::ConfigData& config)
     updateBarGeometry();
     invalidateBandMap();
     invalidateStaticLayer();
+    updateOpaquePainting();
 
     m_session->requestBacklog(1000);
 
@@ -233,6 +234,7 @@ const SpectrumWidget::ConfigData& SpectrumView::currentConfig() const
 void SpectrumView::refreshStyleColours()
 {
     invalidateStaticLayer();
+    updateOpaquePainting();
     update();
 }
 
@@ -316,6 +318,7 @@ void SpectrumView::engineStateChanged(Engine::PlaybackState state)
 void SpectrumView::startUpdateTimer()
 {
     m_elapsedTimer.restart();
+    m_clockValid = false;
     m_updateTimer.start(m_config.updateFps, this);
 }
 
@@ -429,17 +432,55 @@ void SpectrumView::tick()
 
 bool SpectrumView::renderLatestSpectrum()
 {
+    // Centring the window on the playback clock needs half a window of audio past it. When less than that is
+    // buffered (e.g. with a resampler in the DSP chain) the backend pins the window to the newest audio, so
+    // consecutive frames analyse identical audio and the bars freeze and jump. Detect that and centre the
+    // analysis just far enough behind the clock to always have real audio, easing back once it isn't needed.
+    static constexpr double DelayMarginMs   = 8.0;
+    static constexpr qint64 DecayHoldMs     = 5000;
+    static constexpr double MaxDelayMs      = 250.0;
+    static constexpr double DelayDecayPerMs = 0.02;
+
     VisualisationSession::SpectrumWindow spectrum;
-    const uint64_t currentTimeMs = m_session->currentTimeMs();
+    const uint64_t clockMs = smoothedTimeMs();
+
+    const double sinceLastMs = m_delayClock.isValid() ? static_cast<double>(m_delayClock.nsecsElapsed()) / 1e6 : 0.0;
+    m_delayClock.start();
+    if(clockMs == 0) {
+        m_analysisDelayMs = 0.0;
+    }
+    else if(!m_sincePinned.isValid() || m_sincePinned.elapsed() > DecayHoldMs) {
+        // Only ease back after a while without pinning, so the delay doesn't creep back into the pinned zone
+        m_analysisDelayMs = std::max(0.0, m_analysisDelayMs - (sinceLastMs * DelayDecayPerMs));
+    }
+
+    const auto delayMs           = static_cast<uint64_t>(std::llround(m_analysisDelayMs));
+    const uint64_t currentTimeMs = clockMs > delayMs + 1 ? clockMs - delayMs : (clockMs > 0 ? 1 : 0);
 
     bool gotSpectrum{false};
     if(currentTimeMs > 0) {
         const auto windowFunction = toBackendWindowFunction(m_config.windowFunction);
-        // Centre the analysis on audible playback using audio already buffered for output
         gotSpectrum = m_config.fftSizingMode == FftSizingMode::Duration
                         ? m_session->getSpectrumWindowForDuration(spectrum, currentTimeMs, m_config.fftDurationMs,
                                                                   windowFunction)
-                        : m_session->getSpectrumWindow(spectrum, currentTimeMs, m_config.fftSize, windowFunction);
+                        : m_session->getSpectrumWindow(spectrum, currentTimeMs, effectiveFftSize(), windowFunction);
+    }
+
+    if(gotSpectrum && spectrum.sampleRate > 0) {
+        if(spectrum.sampleRate != m_lastSampleRate) {
+            // A different rate (e.g. a resampler toggled) needs a different delay: start again
+            m_analysisDelayMs = 0.0;
+            m_sincePinned.invalidate();
+        }
+        m_lastSampleRate = spectrum.sampleRate;
+        const double windowMs   = (static_cast<double>(spectrum.fftSize) * 1000.0) / spectrum.sampleRate;
+        const double wantStart  = static_cast<double>(currentTimeMs) - (windowMs / 2.0);
+        const double pinnedByMs = wantStart - static_cast<double>(spectrum.startTimeMs);
+        // startTimeMs is whole milliseconds, so allow ~1 ms of rounding before calling it pinned
+        if(pinnedByMs > 1.5 && wantStart > windowMs) {
+            m_analysisDelayMs = std::min(MaxDelayMs, m_analysisDelayMs + pinnedByMs + DelayMarginMs);
+            m_sincePinned.start();
+        }
     }
 
     if(!gotSpectrum) {
@@ -447,6 +488,59 @@ bool SpectrumView::renderLatestSpectrum()
     }
 
     return updateLevelsFromSpectrum(spectrum);
+}
+
+int SpectrumView::effectiveFftSize() const
+{
+    // An FFT size is chosen for CD-rate audio. At a low sample rate (e.g. a resampler set to 8 kHz) the same
+    // size spans several times as long: 8192 samples is a full second at 8 kHz, which smears the bars and needs
+    // half a second of audio beyond the playback position. Shrink it so the window spans no more time than the
+    // configured size does at 44.1 kHz. Never grow it.
+    static constexpr int ReferenceRate = 44100;
+
+    const int configured = m_config.fftSize;
+    if(m_lastSampleRate <= 0 || m_lastSampleRate >= ReferenceRate) {
+        return configured;
+    }
+
+    const double scaled = static_cast<double>(configured) * m_lastSampleRate / ReferenceRate;
+    int size{MinFftSize};
+    while(size * 2 <= scaled && size * 2 <= configured) {
+        size *= 2;
+    }
+    return std::clamp(size, MinFftSize, configured);
+}
+
+uint64_t SpectrumView::smoothedTimeMs()
+{
+    // The engine stamps each audio chunk with an estimated presentation time, so its clock wobbles by a few ms
+    // from chunk to chunk. Analysing exactly at that time makes the window step back and forth, which shows up
+    // as choppy bars even at a steady frame rate. Advance our own clock with wall time instead and slew it
+    // gently towards the engine's, snapping on seeks, track changes and stalls.
+    static constexpr double SnapThresholdMs = 150.0;
+    static constexpr double SlewFactor      = 0.05;
+
+    const uint64_t rawMs = m_session->currentTimeMs();
+    if(rawMs == 0) {
+        m_clockValid = false;
+        return 0;
+    }
+
+    const double elapsedMs = m_clockTimer.isValid() ? static_cast<double>(m_clockTimer.nsecsElapsed()) / 1e6 : 0.0;
+    m_clockTimer.start();
+
+    const auto raw = static_cast<double>(rawMs);
+    if(!m_clockValid) {
+        m_smoothTimeMs = raw;
+        m_clockValid   = true;
+    }
+    else {
+        const double predicted = m_smoothTimeMs + elapsedMs;
+        const double error     = raw - predicted;
+        m_smoothTimeMs         = std::abs(error) > SnapThresholdMs ? raw : predicted + (error * SlewFactor);
+    }
+
+    return static_cast<uint64_t>(std::max(1.0, std::round(m_smoothTimeMs)));
 }
 
 bool SpectrumView::updateLevelsFromSpectrum(const VisualisationSession::SpectrumWindow& spectrum)
@@ -950,6 +1044,14 @@ QRect SpectrumView::dirtyRectForSpectrum() const
     return m_spectrumRect.adjusted(-1, 0, 1, 0);
 }
 
+void SpectrumView::updateOpaquePainting()
+{
+    // paintEvent() fills the whole widget, so Qt needn't paint the parent behind it first (unless the
+    // background colour is translucent)
+    const QColor background = colours().colour(Colours::Type::Background, palette());
+    setAttribute(Qt::WA_OpaquePaintEvent, background.alpha() == 255);
+}
+
 void SpectrumView::invalidateStaticLayer()
 {
     m_staticLayer = QPixmap{};
@@ -997,8 +1099,10 @@ void SpectrumView::updateDirtyRegion(QRegion& dirtyRegion)
 
 void SpectrumView::repaintDirtyRegion(const QRegion& dirtyRegion)
 {
+    // Schedule rather than repaint synchronously: a synchronous repaint paints and flushes this widget on its own
+    // every tick, outside Qt's batched update with the other visualisers, which makes the animation stutter
     if(!dirtyRegion.isEmpty()) {
-        repaint(dirtyRegion.boundingRect());
+        update(dirtyRegion.boundingRect());
     }
 }
 

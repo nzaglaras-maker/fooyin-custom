@@ -55,6 +55,8 @@ protected:
     void timerEvent(QTimerEvent* event) override;
 
 private:
+    //! Widens columns to fit rows @p first..@p last (never shrinks them)
+    void fitColumnsToRows(int first, int last);
     void copySelectedRows() const;
     void copyRows(const QModelIndexList& rows) const;
     void showContextMenu(const QPoint& pos);
