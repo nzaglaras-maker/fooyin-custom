@@ -60,6 +60,44 @@ copy_icu_library("@FOOYIN_ICU_DATA_LIBRARY_REALPATH@" "${ICU_DATA_BUNDLE_NAME}" 
 copy_icu_library("@FOOYIN_ICU_UC_LIBRARY_REALPATH@" "${ICU_UC_BUNDLE_NAME}" "${ICU_UC_BUNDLE_NAME}")
 copy_icu_library("@FOOYIN_ICU_I18N_LIBRARY_REALPATH@" "${ICU_I18N_BUNDLE_NAME}" "${ICU_I18N_BUNDLE_NAME}")
 
+# The ICU libraries (and copies macdeployqt makes of them) refer to the data library by its versioned name,
+# e.g. libicudata.78.dylib. Bundle it under that name too, or the app crashes at launch.
+get_filename_component(icu_data_real_name "@FOOYIN_ICU_DATA_LIBRARY_REALPATH@" NAME)
+string(REGEX MATCH "^libicudata\\.([0-9]+)" icu_data_major_match "${icu_data_real_name}")
+if(CMAKE_MATCH_1)
+    set(icu_data_versioned_name "libicudata.${CMAKE_MATCH_1}.dylib")
+    if(NOT icu_data_versioned_name STREQUAL ICU_DATA_BUNDLE_NAME)
+        copy_icu_library("@FOOYIN_ICU_DATA_LIBRARY_REALPATH@" "${icu_data_versioned_name}" "${icu_data_versioned_name}")
+    endif()
+endif()
+
+# Homebrew's sdl2 is sdl2-compat, which loads SDL3 at runtime from @loader_path/libSDL3.dylib.
+# macdeployqt cannot see that dependency, so bundle SDL3 explicitly.
+find_file(
+    sdl3_library libSDL3.0.dylib
+    HINTS /opt/homebrew/opt/sdl3/lib /usr/local/opt/sdl3/lib
+    NO_DEFAULT_PATH
+)
+if(NOT sdl3_library)
+    message(FATAL_ERROR "libSDL3.0.dylib not found (brew install sdl3); SDL audio output would fail to load")
+endif()
+file(REAL_PATH "${sdl3_library}" sdl3_library_realpath)
+file(REMOVE "${FRAMEWORKS_DIR}/libSDL3.dylib")
+execute_process(
+    COMMAND "${CMAKE_COMMAND}" -E copy "${sdl3_library_realpath}" "${FRAMEWORKS_DIR}/libSDL3.dylib"
+    RESULT_VARIABLE sdl3_copy_result
+)
+if(NOT sdl3_copy_result EQUAL 0)
+    message(FATAL_ERROR "Failed to bundle SDL3")
+endif()
+file(CHMOD "${FRAMEWORKS_DIR}/libSDL3.dylib" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
+execute_process(COMMAND /usr/bin/install_name_tool -id "@loader_path/libSDL3.dylib" "${FRAMEWORKS_DIR}/libSDL3.dylib")
+
+# Fail the build if the Rubber Band DSP plugin was not built (needs brew install rubberband)
+if(NOT EXISTS "${PLUGINS_DIR}/fyplugin_rubberband.so")
+    message(FATAL_ERROR "fyplugin_rubberband.so missing from the bundle")
+endif()
+
 execute_process(
     COMMAND
         /usr/bin/install_name_tool -change "@loader_path/${ICU_DATA_BUNDLE_NAME}" "@loader_path/${ICU_DATA_BUNDLE_NAME}"

@@ -21,6 +21,8 @@ brew install \
     libvorbis \
     icu4c@78 \
     sdl2 \
+    sdl3 \
+    rubberband \
     libopenmpt \
     game-music-emu \
     libarchive \
