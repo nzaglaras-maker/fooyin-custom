@@ -1,0 +1,59 @@
+name: Mac build (custom)
+
+# Builds the custom fooyin for Apple Silicon Macs on every push to the custom branch and publishes it as the
+# "mac-latest" release. Macs set up with mac/install.sh install each new build automatically (mac/update.sh).
+
+on:
+  push:
+    branches:
+      - resumable-playlist-import
+    paths-ignore:
+      - '*.md'
+      - 'data/translations/**'
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: write
+
+concurrency:
+  group: mac-custom
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build
+    uses: ./.github/workflows/build-macos.yml
+
+  publish:
+    name: Publish mac-latest
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download build
+        uses: actions/download-artifact@v8
+        with:
+          name: macos-aarch64
+          path: dmg
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          dmg=$(ls dmg/*.dmg | head -n 1)
+          mkdir -p out
+          cp "$dmg" out/fooyin-mac-arm64.dmg
+          sha=$(sha256sum out/fooyin-mac-arm64.dmg | cut -d' ' -f1)
+          # "<commit> <sha256>": the Mac updater installs when this changes and checks the download against it
+          echo "${GITHUB_SHA} ${sha}" > out/fooyin-mac-arm64.version
+
+          if ! gh release view mac-latest -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release create mac-latest -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+              --title "fooyin custom for Mac (latest)" --notes "Latest Mac build."
+          fi
+          gh release upload mac-latest out/fooyin-mac-arm64.dmg out/fooyin-mac-arm64.version \
+            -R "$GITHUB_REPOSITORY" --clobber
+          gh release edit mac-latest -R "$GITHUB_REPOSITORY" \
+            --notes "Built from ${GITHUB_SHA:0:8} ($(git log -1 --format=%s 2>/dev/null || echo "$GITHUB_REF_NAME")) on $(date -u '+%Y-%m-%d %H:%M UTC'). Apple Silicon. Install and auto-update: see mac/README.md."

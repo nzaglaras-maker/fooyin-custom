@@ -21,6 +21,7 @@ on:
   push:
     branches-ignore:
       - update-translations
+      - resumable-playlist-import # custom branch: built for Mac only, by mac-custom.yml
     paths-ignore:
       - '*.md'
       - 'data/translations/**'

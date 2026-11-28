@@ -126,6 +126,11 @@ void showInFolder(const QString& path)
         QProcess::startDetached(u"explorer.exe"_s, {u"/select,"_s + QDir::toNativeSeparators(path)});
         return;
     }
+#elif defined(Q_OS_MACOS)
+    if(QFileInfo::exists(path)) {
+        QProcess::startDetached(u"open"_s, {u"-R"_s, path});
+        return;
+    }
 #endif
     const QFileInfo info{path};
     QDesktopServices::openUrl(QUrl::fromLocalFile(info.isDir() ? path : info.absolutePath()));

@@ -150,6 +150,7 @@ QString libreWolfProfile()
 {
     const QStringList bases{
         QDir::homePath() + "/AppData/Roaming/librewolf/Profiles"_L1,
+        QDir::homePath() + "/Library/Application Support/librewolf/Profiles"_L1,
         QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + "/librewolf/Profiles"_L1,
         QDir::homePath() + "/.librewolf"_L1,
     };
@@ -168,6 +169,14 @@ QString libreWolfProfile()
         }
     }
     return best;
+}
+
+//! Where package managers put command-line tools. Apps started from the macOS Dock or Finder don't get the shell's
+//! PATH, so Homebrew's yt-dlp, ffmpeg and deno aren't on PATH there.
+QStringList toolDirs()
+{
+    return {u"/opt/homebrew/bin"_s, u"/usr/local/bin"_s, QDir::homePath() + "/.local/bin"_L1,
+            QDir::homePath() + "/bin"_L1};
 }
 } // namespace
 
@@ -195,14 +204,16 @@ QString ytdlpExecutable()
         return onPath;
     }
 
-    const QStringList candidates{
+    QStringList candidates{
         QCoreApplication::applicationDirPath() + "/yt-dlp.exe"_L1,
+        QCoreApplication::applicationDirPath() + "/yt-dlp"_L1,
         QDir::homePath() + "/bin/yt-dlp.exe"_L1,
-        QDir::homePath() + "/bin/yt-dlp"_L1,
-        QDir::homePath() + "/.local/bin/yt-dlp"_L1,
         QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
             + "/Microsoft/WinGet/Links/yt-dlp.exe"_L1,
     };
+    for(const QString& dir : toolDirs()) {
+        candidates.push_back(dir + "/yt-dlp"_L1);
+    }
     for(const QString& candidate : candidates) {
         if(QFileInfo{candidate}.isFile()) {
             return candidate;
@@ -245,6 +256,9 @@ QString denoExecutable()
     }
     candidates.push_back(QDir::homePath() + "/.deno/bin/deno.exe"_L1);
     candidates.push_back(QDir::homePath() + "/.deno/bin/deno"_L1);
+    for(const QString& dir : toolDirs()) {
+        candidates.push_back(dir + "/deno"_L1);
+    }
 
     const QString wingetDir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/Microsoft/WinGet"_L1;
     candidates.push_back(wingetDir + "/Links/deno.exe"_L1);
@@ -770,6 +784,16 @@ void configureProcess(QProcess& process)
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
     env.insert(u"PYTHONUTF8"_s, u"1"_s);
     env.insert(u"PYTHONIOENCODING"_s, u"utf-8"_s);
+#ifndef Q_OS_WIN
+    // Let yt-dlp find ffmpeg (for MP3/WAV conversion and merging) and other tools installed by Homebrew
+    QStringList path = env.value(u"PATH"_s).split(u':', Qt::SkipEmptyParts);
+    for(const QString& dir : toolDirs()) {
+        if(!path.contains(dir)) {
+            path.push_back(dir);
+        }
+    }
+    env.insert(u"PATH"_s, path.join(u':'));
+#endif
     process.setProcessEnvironment(env);
     process.setProcessChannelMode(QProcess::SeparateChannels);
 #ifdef Q_OS_WIN
