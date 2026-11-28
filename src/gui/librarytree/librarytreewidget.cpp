@@ -30,6 +30,7 @@
 #include "librarytreeview.h"
 #include "playlist/playlistcontroller.h"
 #include "search/searchwidget.h"
+#include "widgets/middleclickautoscroll.h"
 
 #include <core/application.h>
 #include <core/coresettings.h>
@@ -661,6 +662,8 @@ void LibraryTreeWidget::applyConfig(const ConfigData& config)
 
     m_doubleClickAction = static_cast<TrackAction>(m_config.doubleClickAction);
     m_middleClickAction = static_cast<TrackAction>(m_config.middleClickAction);
+    m_libraryTree->setProperty(MiddleClickAutoScroll::MiddleClickInUseProperty,
+                               m_middleClickAction != TrackAction::None);
 
     m_libraryTree->setExpandsOnDoubleClick(m_doubleClickAction == TrackAction::None
                                            || m_doubleClickAction == TrackAction::Play);

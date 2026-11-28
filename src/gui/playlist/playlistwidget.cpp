@@ -30,6 +30,7 @@
 #include "playlistview.h"
 #include "playlistwidgetsession.h"
 #include "sortactionhandler.h"
+#include "widgets/middleclickautoscroll.h"
 
 #include <core/application.h>
 #include <core/constants.h>
@@ -557,6 +558,8 @@ void PlaylistWidget::applyConfig(const ConfigData& config)
                                      .gap     = m_config.artworkReflectionGap});
     m_doubleClickAction   = m_config.doubleClickAction;
     m_middleClickAction   = m_config.middleClickAction;
+    m_playlistView->setProperty(MiddleClickAutoScroll::MiddleClickInUseProperty,
+                                m_middleClickAction != TrackAction::None);
     m_startPlaybackOnSend = m_config.startPlaybackOnSend;
     m_playlistView->setBackgroundConfig(m_config.background);
     m_backgroundSource->setConfig(m_config.background);

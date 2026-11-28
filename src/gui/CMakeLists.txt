@@ -686,6 +686,8 @@ set(SOURCES
     widgets/elidedlabel.cpp
     widgets/expandableinputbox.cpp
     widgets/expandedtreeview.cpp
+    widgets/middleclickautoscroll.cpp
+    widgets/middleclickautoscroll.h
     widgets/expandedtreeview_p.h
     widgets/expandingcombobox.cpp
     widgets/extendabletableview.cpp

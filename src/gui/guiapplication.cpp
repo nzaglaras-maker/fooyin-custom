@@ -55,6 +55,7 @@
 #include "verification/verificationcontroller.h"
 #include "widgets.h"
 #include "widgets/globalbackgroundcontroller.h"
+#include "widgets/middleclickautoscroll.h"
 #include <gui/playlist/playlistinteractor.h>
 
 #include <core/application.h>
@@ -733,6 +734,7 @@ void GuiApplication::timerEvent(QTimerEvent* event)
 void GuiApplication::initialise()
 {
     qApp->installEventFilter(this);
+    new MiddleClickAutoScroll(this);
 
     Filters::registerScriptFunctions();
 
