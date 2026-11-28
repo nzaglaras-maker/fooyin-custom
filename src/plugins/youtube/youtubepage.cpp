@@ -57,6 +57,8 @@ void loadConfig(SettingsManager* settings)
     cfg.videoQuality = settings->fileValue(VideoQualitySetting, QString::fromLatin1(DefaultVideoQuality)).toString();
     cfg.videoStreamQuality
         = settings->fileValue(VideoStreamQualitySetting, QString::fromLatin1(DefaultVideoStreamQuality)).toString();
+    cfg.videoSyncOffsetMs = std::clamp(settings->fileValue(VideoSyncOffsetSetting, 0).toInt(), -5000, 5000);
+    cfg.subtitleLanguage  = settings->fileValue(SubtitleLanguageSetting, QString{}).toString();
     setConfig(cfg);
 }
 
@@ -95,6 +97,8 @@ private:
     QComboBox* m_audioFormat;
     QComboBox* m_videoQuality;
     QComboBox* m_videoStreamQuality;
+    QSpinBox* m_videoSyncOffset;
+    QComboBox* m_subtitleLanguage;
 };
 
 YouTubePageWidget::YouTubePageWidget(SettingsManager* settings)
@@ -116,6 +120,8 @@ YouTubePageWidget::YouTubePageWidget(SettingsManager* settings)
     , m_audioFormat{new QComboBox(this)}
     , m_videoQuality{new QComboBox(this)}
     , m_videoStreamQuality{new QComboBox(this)}
+    , m_videoSyncOffset{new QSpinBox(this)}
+    , m_subtitleLanguage{new QComboBox(this)}
 {
     auto* ytdlpGroup  = new QGroupBox(tr("yt-dlp"), this);
     auto* ytdlpLayout = new QGridLayout(ytdlpGroup);
@@ -258,6 +264,27 @@ YouTubePageWidget::YouTubePageWidget(SettingsManager* settings)
     downloadLayout->addWidget(m_videoQuality, downloadRow++, 1, Qt::AlignLeft);
     downloadLayout->addWidget(new QLabel(tr("Playback video quality") + u":"_s, this), downloadRow, 0);
     downloadLayout->addWidget(m_videoStreamQuality, downloadRow++, 1, Qt::AlignLeft);
+    m_videoSyncOffset->setRange(-5000, 5000);
+    m_videoSyncOffset->setSingleStep(50);
+    m_videoSyncOffset->setSuffix(tr(" ms"));
+    m_videoSyncOffset->setToolTip(tr("If the picture runs ahead of the sound, increase this to delay the video; "
+                                     "if it lags behind, use a negative value"));
+    downloadLayout->addWidget(new QLabel(tr("Video delay") + u":"_s, this), downloadRow, 0);
+    downloadLayout->addWidget(m_videoSyncOffset, downloadRow++, 1, Qt::AlignLeft);
+    m_subtitleLanguage->addItem(tr("Off"), QString{});
+    for(const auto& [code, name] : std::initializer_list<std::pair<QString, QString>>{
+            {u"en"_s, tr("English")},    {u"es"_s, tr("Spanish")},   {u"fr"_s, tr("French")},
+            {u"de"_s, tr("German")},     {u"it"_s, tr("Italian")},   {u"pt"_s, tr("Portuguese")},
+            {u"nl"_s, tr("Dutch")},      {u"el"_s, tr("Greek")},     {u"ru"_s, tr("Russian")},
+            {u"ja"_s, tr("Japanese")},   {u"ko"_s, tr("Korean")},    {u"zh"_s, tr("Chinese")},
+            {u"*"_s, tr("Any (first available)")}}) {
+        m_subtitleLanguage->addItem(name, code);
+    }
+    m_subtitleLanguage->setToolTip(tr("Subtitles shown under the YouTube video by default (uploaded subtitles are "
+                                      "preferred over YouTube's automatic captions). Change them per video by "
+                                      "right-clicking the video."));
+    downloadLayout->addWidget(new QLabel(tr("Subtitles") + u":"_s, this), downloadRow, 0);
+    downloadLayout->addWidget(m_subtitleLanguage, downloadRow++, 1, Qt::AlignLeft);
     auto* downloadHelp = new QLabel(tr("Videos are saved as MP4. Converting and merging use FFmpeg, which yt-dlp "
                                        "looks for next to itself or on PATH."),
                                     this);
@@ -413,6 +440,9 @@ void YouTubePageWidget::load()
     const QString streamQuality
         = m_settings->fileValue(VideoStreamQualitySetting, QString::fromLatin1(DefaultVideoStreamQuality)).toString();
     m_videoStreamQuality->setCurrentIndex(std::max(0, m_videoStreamQuality->findData(streamQuality)));
+    m_videoSyncOffset->setValue(m_settings->fileValue(VideoSyncOffsetSetting, 0).toInt());
+    m_subtitleLanguage->setCurrentIndex(
+        std::max(0, m_subtitleLanguage->findData(m_settings->fileValue(SubtitleLanguageSetting, QString{}).toString())));
 }
 
 void YouTubePageWidget::apply()
@@ -432,6 +462,8 @@ void YouTubePageWidget::apply()
     m_settings->fileSet(AudioFormatSetting, m_audioFormat->currentData().toString());
     m_settings->fileSet(VideoQualitySetting, m_videoQuality->currentData().toString());
     m_settings->fileSet(VideoStreamQualitySetting, m_videoStreamQuality->currentData().toString());
+    m_settings->fileSet(VideoSyncOffsetSetting, m_videoSyncOffset->value());
+    m_settings->fileSet(SubtitleLanguageSetting, m_subtitleLanguage->currentData().toString());
     loadConfig(m_settings);
 }
 
@@ -451,6 +483,8 @@ void YouTubePageWidget::reset()
     m_settings->fileRemove(AudioFormatSetting);
     m_settings->fileRemove(VideoQualitySetting);
     m_settings->fileRemove(VideoStreamQualitySetting);
+    m_settings->fileRemove(VideoSyncOffsetSetting);
+    m_settings->fileRemove(SubtitleLanguageSetting);
     loadConfig(m_settings);
 }
 

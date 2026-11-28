@@ -1183,7 +1183,7 @@ std::optional<VideoInfo> resolveVideo(const QString& videoId, bool forceRefresh,
     return info;
 }
 
-QString resolveVideoStream(const QString& videoId, const std::stop_token& token, QString* error)
+QString resolveVideoStream(const QString& videoId, const std::stop_token& token, QString* error, bool compatible)
 {
     struct CachedStream
     {
@@ -1197,7 +1197,7 @@ QString resolveVideoStream(const QString& videoId, const std::stop_token& token,
     if(quality.isEmpty()) {
         quality = QString::fromLatin1(DefaultVideoStreamQuality);
     }
-    const QString key = videoId + u'@' + quality;
+    const QString key = videoId + u'@' + quality + (compatible ? u"/compat"_s : QString{});
     {
         const std::scoped_lock lock{mutex};
         if(const auto it = cache.constFind(key);
@@ -1208,7 +1208,11 @@ QString resolveVideoStream(const QString& videoId, const std::stop_token& token,
 
     // Prefer H.264 video-only streams (decoded by every platform's video backend); the audio comes from fooyin
     QString format;
-    if(quality == "best"_L1) {
+    if(compatible) {
+        // Single-file MP4 (H.264 + AAC): the most widely playable YouTube format
+        format = u"18/best[ext=mp4][vcodec^=avc1]/best[ext=mp4]/best"_s;
+    }
+    else if(quality == "best"_L1) {
         format = u"bestvideo[vcodec^=avc1]/bestvideo/best"_s;
     }
     else {
@@ -1236,6 +1240,103 @@ QString resolveVideoStream(const QString& videoId, const std::stop_token& token,
     const std::scoped_lock lock{mutex};
     cache.insert(key, {.url = url, .expiresAtMs = streamExpiry(url)});
     return url;
+}
+
+
+std::vector<SubtitleTrack> fetchSubtitleTracks(const QString& videoId, const std::stop_token& token, QString* error)
+{
+    std::vector<SubtitleTrack> tracks;
+
+    QStringList args = baseArgs();
+    args << u"--no-playlist"_s << u"--skip-download"_s << u"-J"_s << u"--"_s << watchUrl(videoId);
+    const RunResult result = runYtdlp(args, ResolveTimeoutMs, token);
+    if(!result.ok) {
+        if(error) {
+            *error = result.error;
+        }
+        return tracks;
+    }
+
+    const QJsonObject object = QJsonDocument::fromJson(result.output).object();
+    const auto addTracks     = [&tracks](const QJsonObject& languages, bool automatic) {
+        for(auto it = languages.constBegin(); it != languages.constEnd(); ++it) {
+            const QString language = it.key();
+            if(language == "live_chat"_L1) {
+                continue;
+            }
+            for(const auto& value : it.value().toArray()) {
+                const QJsonObject format = value.toObject();
+                if(format.value("ext"_L1).toString() == "vtt"_L1) {
+                    QString name = format.value("name"_L1).toString();
+                    if(name.isEmpty()) {
+                        name = language;
+                    }
+                    tracks.push_back({.language  = language,
+                                      .name      = name,
+                                      .url       = format.value("url"_L1).toString(),
+                                      .automatic = automatic});
+                    break;
+                }
+            }
+        }
+    };
+    addTracks(object.value("subtitles"_L1).toObject(), false);
+
+    // Auto captions are offered machine-translated into every language: keep only the spoken language ("-orig")
+    const QJsonObject automatic = object.value("automatic_captions"_L1).toObject();
+    QJsonObject original;
+    for(auto it = automatic.constBegin(); it != automatic.constEnd(); ++it) {
+        if(it.key().endsWith("-orig"_L1)) {
+            original.insert(it.key().chopped(5), it.value());
+        }
+    }
+    addTracks(original.isEmpty() ? automatic : original, true);
+    return tracks;
+}
+
+std::vector<SubtitleCue> parseWebVtt(const QByteArray& data)
+{
+    std::vector<SubtitleCue> cues;
+
+    static const QRegularExpression timing{
+        uR"((?:(\d+):)?(\d{2}):(\d{2})[.,](\d{3})\s+-->\s+(?:(\d+):)?(\d{2}):(\d{2})[.,](\d{3}))"_s};
+    static const QRegularExpression tags{uR"(<[^>]*>)"_s};
+
+    const auto toMs = [](const QRegularExpressionMatch& match, int first) {
+        return (match.captured(first).toLongLong() * 3600 + match.captured(first + 1).toLongLong() * 60
+                + match.captured(first + 2).toLongLong())
+                 * 1000
+             + match.captured(first + 3).toLongLong();
+    };
+
+    const QStringList lines = QString::fromUtf8(data).split(u'\n');
+    QString previous;
+    for(qsizetype i{0}; i < lines.size(); ++i) {
+        const auto match = timing.match(lines.at(i));
+        if(!match.hasMatch()) {
+            continue;
+        }
+        SubtitleCue cue{.startMs = toMs(match, 1), .endMs = toMs(match, 5), .text = {}};
+        QStringList text;
+        for(++i; i < lines.size() && !lines.at(i).trimmed().isEmpty(); ++i) {
+            QString line = lines.at(i);
+            line.remove(tags);
+            line = line.trimmed();
+            line.replace("&amp;"_L1, "&"_L1).replace("&lt;"_L1, "<"_L1).replace("&gt;"_L1, ">"_L1).replace(
+                "&nbsp;"_L1, " "_L1);
+            // Auto captions repeat the previous line above the new one: keep each line once
+            if(!line.isEmpty() && line != previous && !text.contains(line)) {
+                text.push_back(line);
+            }
+        }
+        if(text.isEmpty()) {
+            continue;
+        }
+        previous = text.constLast();
+        cue.text = text.join(u'\n');
+        cues.push_back(cue);
+    }
+    return cues;
 }
 
 } // namespace Fooyin::YouTube

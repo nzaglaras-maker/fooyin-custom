@@ -18,15 +18,20 @@
  */
 #pragma once
 
+#include "youtubeutils.h"
+
 #include <gui/fywidget.h>
 
 #include <QPointer>
+#include <QElapsedTimer>
 #include <QVideoFrame>
 #include <QWidget>
 
 #include <stop_token>
 
+class QLabel;
 class QMediaPlayer;
+class QNetworkAccessManager;
 class QVideoSink;
 class QStackedLayout;
 class QVideoWidget;
@@ -53,6 +58,8 @@ public:
 
     [[nodiscard]] bool hasVideo() const;
     [[nodiscard]] QString title() const;
+    //! What the video is doing ("Loading video…", an error...), empty while it plays
+    [[nodiscard]] QString status() const;
 
     void addSurface(QVideoWidget* surface);
     void removeSurface(QVideoWidget* surface);
@@ -61,17 +68,35 @@ public:
 
     void showWindow();
 
+    //! Subtitles available for the playing video (loaded on demand)
+    [[nodiscard]] const std::vector<SubtitleTrack>& subtitleTracks() const;
+    [[nodiscard]] bool subtitleTracksLoaded() const;
+    //! Language of the subtitles shown, empty when off
+    [[nodiscard]] QString subtitleLanguage() const;
+    [[nodiscard]] QString subtitleText() const;
+    void setSubtitleLanguage(const QString& language);
+    void loadSubtitleTracks();
+
 Q_SIGNALS:
     void hasVideoChanged(bool hasVideo);
+    void statusChanged(const QString& status);
+    void subtitleTextChanged(const QString& text);
+    void subtitleTracksChanged();
 
 private:
     void trackChanged(const Track& track);
     void startResolve();
-    void streamResolved(const QString& videoId, const QString& url);
+    void streamResolved(const QString& videoId, const QString& url, const QString& error);
+    void setStatus(const QString& status);
+    void playerFailed(const QString& error);
     void syncState();
     void syncPosition(uint64_t ms, bool force);
     void updateOutput();
     void showFrame(const QVideoFrame& frame);
+    void applySubtitleLanguage();
+    void updateSubtitleText(qint64 positionMs);
+    void measureRate(uint64_t ms);
+    void resetRate();
 
     PlayerController* m_playerController;
     QMediaPlayer* m_player;
@@ -85,6 +110,22 @@ private:
     bool m_hasVideo{false};
     //! The video is looked up once the audio has started, so it never delays the audio
     bool m_resolveStarted{false};
+    //! Retrying with the single-file MP4 after the preferred stream would not play
+    bool m_compatible{false};
+    QString m_status;
+
+    QNetworkAccessManager* m_network;
+    std::vector<SubtitleTrack> m_subtitleTracks;
+    bool m_subtitleTracksLoaded{false};
+    bool m_subtitleTracksLoading{false};
+    QString m_subtitleLanguage;
+    std::vector<SubtitleCue> m_cues;
+    QString m_subtitleText;
+
+    //! Speed the audio is playing at (e.g. with Rubber Band), measured from its position; the video follows it
+    double m_baseRate{1.0};
+    QElapsedTimer m_rateClock;
+    qint64 m_rateStartPos{-1};
     std::stop_source m_stop;
 };
 
@@ -108,6 +149,8 @@ private:
     void updatePage();
 
     QPointer<YouTubeVideoController> m_controller;
+    QLabel* m_status;
+    QLabel* m_subtitle;
     QStackedLayout* m_stack;
     QWidget* m_artwork;
     QVideoWidget* m_video;
@@ -122,6 +165,7 @@ public:
     explicit YouTubeVideoWindow(QWidget* parent = nullptr);
 
     [[nodiscard]] QVideoWidget* surface() const;
+    void setSubtitle(const QString& text);
 
 Q_SIGNALS:
     void closed();
@@ -135,6 +179,7 @@ private:
     void toggleFullScreen();
 
     QVideoWidget* m_video;
+    QLabel* m_subtitle;
 };
 } // namespace YouTube
 } // namespace Fooyin
