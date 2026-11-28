@@ -28,6 +28,7 @@
 #include <QWidget>
 
 #include <stop_token>
+#include <unordered_map>
 
 class QLabel;
 class QMediaPlayer;
@@ -37,6 +38,7 @@ class QStackedLayout;
 class QVideoWidget;
 
 namespace Fooyin {
+class DspChainStore;
 class PlayerController;
 class Track;
 class WidgetProvider;
@@ -53,7 +55,7 @@ class YouTubeVideoController : public QObject
     Q_OBJECT
 
 public:
-    explicit YouTubeVideoController(PlayerController* playerController, QObject* parent = nullptr);
+    YouTubeVideoController(PlayerController* playerController, DspChainStore* dspChains, QObject* parent = nullptr);
     ~YouTubeVideoController() override;
 
     [[nodiscard]] bool hasVideo() const;
@@ -96,9 +98,14 @@ private:
     void applySubtitleLanguage();
     void updateSubtitleText(qint64 positionMs);
     void measureRate(uint64_t ms);
+    void updateDspTempo();
+    void setBaseRate(double rate);
     void resetRate();
 
     PlayerController* m_playerController;
+    DspChainStore* m_dspChains;
+    //! Tempo/pitch DSP settings changed live (e.g. while a slider moves) but not saved to the chain yet
+    std::unordered_map<uint64_t, QByteArray> m_liveDspSettings;
     QMediaPlayer* m_player;
     //! The player renders here; every panel and the pop-up get a copy of each frame
     QVideoSink* m_sink;
@@ -122,7 +129,8 @@ private:
     std::vector<SubtitleCue> m_cues;
     QString m_subtitleText;
 
-    //! Speed the audio is playing at (e.g. with Rubber Band), measured from its position; the video follows it
+    //! Speed the audio is playing at (Rubber Band/SoundTouch tempo); the video follows it. Read from the DSP chain,
+    //! or measured from the audio position when the chain is not available
     double m_baseRate{1.0};
     QElapsedTimer m_rateClock;
     qint64 m_rateStartPos{-1};

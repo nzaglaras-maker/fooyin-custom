@@ -35,6 +35,7 @@
 
 namespace Fooyin {
 class AudioLoader;
+class DspChainStore;
 class EditableLayout;
 class PlayerController;
 class PlaylistHandler;
@@ -75,6 +76,7 @@ private:
     std::shared_ptr<AudioLoader> m_audioLoader;
     PlaylistHandler* m_playlistHandler{nullptr};
     PlayerController* m_playerController{nullptr};
+    DspChainStore* m_dspChainStore{nullptr};
     QSet<QString> m_prefetching;
     SettingsManager* m_settings{nullptr};
     PlaylistInteractor* m_playlistInteractor{nullptr};

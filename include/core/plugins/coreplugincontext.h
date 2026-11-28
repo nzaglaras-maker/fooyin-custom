@@ -25,6 +25,7 @@
 
 namespace Fooyin {
 class AudioLoader;
+class DspChainStore;
 class EngineController;
 class LibraryManager;
 class MusicLibrary;
@@ -45,7 +46,8 @@ struct CorePluginContext
                       MusicLibrary* library_, PlaylistHandler* playlistHandler_, SettingsManager* settingsManager_,
                       std::shared_ptr<AudioLoader> audioLoader_, std::shared_ptr<PlaylistLoader> playlistLoader_,
                       SortingRegistry* sortingRegistry_, std::shared_ptr<NetworkAccessManager> networkAccess_,
-                      DbConnectionPoolPtr dbPool_, ScriptContextService* scriptContext_)
+                      DbConnectionPoolPtr dbPool_, ScriptContextService* scriptContext_,
+                      DspChainStore* dspChainStore_ = nullptr)
         : playerController{playerController_}
         , libraryManager{libraryManager_}
         , library{library_}
@@ -58,6 +60,7 @@ struct CorePluginContext
         , networkAccess{std::move(networkAccess_)}
         , dbPool{std::move(dbPool_)}
         , scriptContext{scriptContext_}
+        , dspChainStore{dspChainStore_}
     { }
 
     PlayerController* playerController;
@@ -72,5 +75,7 @@ struct CorePluginContext
     std::shared_ptr<NetworkAccessManager> networkAccess;
     DbConnectionPoolPtr dbPool;
     ScriptContextService* scriptContext;
+    //! The active DSP chain (e.g. to read a tempo DSP's speed)
+    DspChainStore* dspChainStore;
 };
 } // namespace Fooyin

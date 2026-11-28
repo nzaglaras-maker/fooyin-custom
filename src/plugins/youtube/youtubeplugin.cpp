@@ -75,6 +75,7 @@ void YouTubePlugin::initialise(const CorePluginContext& context)
     m_playlistHandler = context.playlistHandler;
     m_settings        = context.settingsManager;
     m_playerController = context.playerController;
+    m_dspChainStore    = context.dspChainStore;
 
     loadConfig(m_settings);
 
@@ -108,7 +109,7 @@ void YouTubePlugin::initialise(const GuiPluginContext& context)
 
 #ifdef FOOYIN_YOUTUBE_VIDEO
     // Video of the playing YouTube track: a panel (e.g. in place of the artwork) and a pop-up player
-    m_video = new YouTubeVideoController(m_playerController, this);
+    m_video = new YouTubeVideoController(m_playerController, m_dspChainStore, this);
     auto* widgetProvider = context.widgetProvider;
     widgetProvider->registerWidget(
         u"YouTubeVideo"_s, [this, widgetProvider]() { return new YouTubeVideoWidget(m_video, widgetProvider); },

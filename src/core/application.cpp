@@ -134,7 +134,8 @@ Application::Application(QObject* parent)
                           m_sortingRegistry,
                           m_networkManager,
                           m_database->connectionPool(),
-                          m_scriptContext}
+                          m_scriptContext,
+                          m_dspChainStore.get()}
 {
     m_audioLoader->setRemoteSourceProvider(m_remoteIo);
     m_translations.initialiseTranslations(m_settings->value<Settings::Core::Language>());

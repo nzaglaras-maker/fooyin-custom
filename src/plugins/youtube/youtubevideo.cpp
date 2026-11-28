@@ -23,12 +23,15 @@
 
 #include <core/player/playercontroller.h>
 #include <core/track.h>
+#include <core/engine/dsp/dspchainstore.h>
+#include <core/engine/enginedefs.h>
 #include <gui/widgetprovider.h>
 
 #include <QAction>
 #include <QActionGroup>
 #include <QCloseEvent>
 #include <QContextMenuEvent>
+#include <QDataStream>
 #include <QFutureWatcher>
 #include <QKeyEvent>
 #include <QLabel>
@@ -60,12 +63,36 @@ constexpr qint64 MaxDriftMs = 1500;
 constexpr qint64 CatchUpDriftMs = 80;
 //! Within this the video is in sync again (back to normal speed)
 constexpr qint64 InSyncDriftMs = 30;
+
+/*!
+ * How much a DSP in the chain speeds the track up (1.0 for none): Rubber Band's tempo, SoundTouch's tempo and rate.
+ * Reads the same settings format the DSPs save (version, then the speed as a double).
+ */
+double dspSpeedFactor(const QString& id, const QByteArray& settings)
+{
+    const bool speedDsp = id == "fooyin.dsp.rubberband"_L1 || id == "fooyin.dsp.soundtouch.tempo"_L1
+                       || id == "fooyin.dsp.soundtouch.rate"_L1;
+    if(!speedDsp || settings.isEmpty()) {
+        return 1.0;
+    }
+    QDataStream stream{settings};
+    stream.setVersion(QDataStream::Qt_6_0);
+    quint32 version{0};
+    double speed{1.0};
+    stream >> version >> speed;
+    if(stream.status() != QDataStream::Ok || version != 1 || !std::isfinite(speed)) {
+        return 1.0;
+    }
+    return std::clamp(speed, 0.25, 4.0);
+}
 } // namespace
 
 namespace Fooyin::YouTube {
-YouTubeVideoController::YouTubeVideoController(PlayerController* playerController, QObject* parent)
+YouTubeVideoController::YouTubeVideoController(PlayerController* playerController, DspChainStore* dspChains,
+                                               QObject* parent)
     : QObject{parent}
     , m_playerController{playerController}
+    , m_dspChains{dspChains}
     , m_player{new QMediaPlayer(this)}
     , m_sink{new QVideoSink(this)}
     , m_network{new QNetworkAccessManager(this)}
@@ -104,6 +131,21 @@ YouTubeVideoController::YouTubeVideoController(PlayerController* playerControlle
     });
     QObject::connect(m_player, &QMediaPlayer::errorOccurred, this,
                      [this](QMediaPlayer::Error /*error*/, const QString& message) { playerFailed(message); });
+
+    if(m_dspChains) {
+        // Follow the tempo DSPs directly, so the video changes speed the moment the audio does
+        QObject::connect(m_dspChains, &DspChainStore::activeChainChanged, this, [this]() {
+            m_liveDspSettings.clear();
+            updateDspTempo();
+        });
+        QObject::connect(m_dspChains, &DspChainStore::liveDspSettingsChanged, this,
+                         [this](Engine::DspChainScope /*scope*/, uint64_t instanceId, const QByteArray& settings) {
+                             m_liveDspSettings[instanceId] = settings;
+                             updateDspTempo();
+                         });
+        QObject::connect(m_dspChains, &DspChainStore::dspEnabledChanged, this, &YouTubeVideoController::updateDspTempo);
+        updateDspTempo();
+    }
 
     trackChanged(m_playerController->currentTrack());
 }
@@ -342,6 +384,9 @@ void YouTubeVideoController::resetRate()
 
 void YouTubeVideoController::measureRate(uint64_t ms)
 {
+    if(m_dspChains) {
+        return; // The speed comes from the DSP chain
+    }
     if(m_playerController->playState() != Player::PlayState::Playing) {
         m_rateStartPos = -1;
         return;
@@ -363,12 +408,37 @@ void YouTubeVideoController::measureRate(uint64_t ms)
     if(rate < 0.2 || rate > 4.5) {
         return;
     }
-    const double rounded = std::round(rate * 20.0) / 20.0; // steps of 0.05
-    if(!qFuzzyCompare(rounded, m_baseRate)) {
-        m_baseRate = rounded;
-        if(m_hasVideo) {
-            m_player->setPlaybackRate(m_baseRate);
+    setBaseRate(std::round(rate * 20.0) / 20.0); // steps of 0.05
+}
+
+void YouTubeVideoController::updateDspTempo()
+{
+    if(!m_dspChains) {
+        return;
+    }
+    double speed{1.0};
+    const Engine::DspChains chains = m_dspChains->activeChain();
+    for(const Engine::DspChain* chain : {&chains.perTrackChain, &chains.masterChain}) {
+        for(const Engine::DspDefinition& dsp : *chain) {
+            if(!dsp.enabled) {
+                continue;
+            }
+            const auto live = m_liveDspSettings.find(dsp.instanceId);
+            speed *= dspSpeedFactor(dsp.id, live != m_liveDspSettings.end() ? live->second : dsp.settings);
         }
+    }
+    setBaseRate(std::clamp(speed, 0.25, 4.0));
+}
+
+void YouTubeVideoController::setBaseRate(double rate)
+{
+    if(qFuzzyCompare(rate, m_baseRate)) {
+        return;
+    }
+    qCDebug(YOUTUBE) << "YouTube video: following playback speed" << rate;
+    m_baseRate = rate;
+    if(m_hasVideo) {
+        m_player->setPlaybackRate(m_baseRate);
     }
 }
 
